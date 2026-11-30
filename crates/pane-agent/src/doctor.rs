@@ -168,7 +168,7 @@ pub fn gather(paths: &Paths, live: Result<Live, String>, platform: &dyn Platform
     let mut config = check_config(&paths.config());
     let lock = LockCheck {
         path: paths.lock().display().to_string(),
-        state: lockfile::inspect(&paths.lock(), |p| platform.is_alive(p)),
+        state: lockfile::inspect(&paths.lock()),
         parked: persist::read_parked(&paths.parked()).len(),
     };
     match live {
@@ -334,7 +334,7 @@ impl Report {
             LockState::Stale { pid } => {
                 let _ = writeln!(
                     s,
-                    "run.lock:         STALE (pid {pid} is gone): the last run did not exit cleanly"
+                    "run.lock:         STALE (pid {pid}, not held): the last run did not exit cleanly"
                 );
                 if l.parked > 0 {
                     let _ = writeln!(
@@ -372,7 +372,7 @@ mod tests {
     fn offline_report_reads_config_and_stale_lock() {
         let p = temp("offline");
         std::fs::write(p.config(), "[settings]\ngaps = 999\n").unwrap();
-        // A pid that cannot be alive.
+        // Left by a run that died: nobody holds it.
         std::fs::write(p.lock(), "2147483646 0\n").unwrap();
         let r = gather(&p, Err("connection refused".into()), &NullPlatform);
         assert_eq!(r.running, None);
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn live_report_lists_troubled_apps_and_held_lock() {
         let p = temp("live");
-        std::fs::write(p.lock(), format!("{} 0\n", std::process::id())).unwrap();
+        let _lock = lockfile::acquire(&p.lock()).unwrap();
         let live = Live {
             pid: std::process::id(),
             ax_trusted: true,

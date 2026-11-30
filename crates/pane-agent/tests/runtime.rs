@@ -310,8 +310,14 @@ fn runtime_tiles_parks_persists_and_restores() {
 fn stale_lock_triggers_restore_and_busy_lock_refuses() {
     let dir = temp_dir("lock");
     std::fs::create_dir_all(&dir).unwrap();
-    // A live pid holding the lock refuses a second start.
+    // A pid in the file is not enough: it may be another process now.
     std::fs::write(dir.join("run.lock"), "1 0\n").unwrap();
+    // An instance holding the lock refuses a second start.
+    let held = pane_agent::lockfile::acquire(&dir.join("run.lock")).unwrap();
+    assert!(matches!(
+        held,
+        pane_agent::lockfile::LockOutcome::Stale { pid: 1, .. }
+    ));
     struct Alive(Fake);
     impl Platform for Alive {
         fn spawn_worker(&self, p: Pid, e: Sender<Event>) -> Option<Box<dyn AppWorker>> {
@@ -351,6 +357,7 @@ fn stale_lock_triggers_restore_and_busy_lock_refuses() {
         .err()
         .unwrap();
     assert!(err.contains("already running"), "{err}");
+    drop(held);
     let _ = std::fs::remove_dir_all(dir);
 }
 
