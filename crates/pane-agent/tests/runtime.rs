@@ -715,3 +715,103 @@ fn doctor_reports_what_the_running_app_sees() {
     assert!(report.config.error.as_deref().unwrap().contains("gaps"));
     h.shutdown(Duration::from_secs(2));
 }
+
+#[test]
+fn hotkeys_retry_until_the_tap_starts() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Tap;
+    impl HotkeyHandle for Tap {
+        fn update(&self, _b: &[(Chord, Command)], _g: Option<Mods>) {}
+        fn set_suspended(&self, _s: bool) {}
+    }
+    // Input Monitoring is denied until `granted` flips.
+    struct Gated(Fake, Arc<AtomicBool>);
+    impl Platform for Gated {
+        fn spawn_worker(&self, p: Pid, e: Sender<Event>) -> Option<Box<dyn AppWorker>> {
+            self.0.spawn_worker(p, e)
+        }
+        fn displays(&self) -> Vec<Display> {
+            self.0.displays()
+        }
+        fn running_apps(&self) -> Vec<RunningApp> {
+            vec![]
+        }
+        fn is_alive(&self, _pid: Pid) -> bool {
+            false
+        }
+        fn ax_trusted(&self, _p: bool) -> bool {
+            true
+        }
+        fn emergency_restore(&self) -> usize {
+            0
+        }
+        fn sweep_all(&self, _k: &[(WindowId, Rect)]) -> usize {
+            0
+        }
+        fn start_hotkeys(
+            &self,
+            _b: &[(Chord, Command)],
+            _g: Option<Mods>,
+            _tx: Sender<Command>,
+        ) -> Result<Box<dyn HotkeyHandle>, String> {
+            if self.1.load(Ordering::SeqCst) {
+                Ok(Box::new(Tap))
+            } else {
+                Err("Input Monitoring denied".into())
+            }
+        }
+    }
+
+    let dir = temp_dir("hotkey-retry");
+    let granted = Arc::new(AtomicBool::new(false));
+    let platform = Arc::new(Gated(Fake::new(Arc::default()), granted.clone()));
+    let mut opts = Options::new(Paths::new(&dir));
+    opts.control_socket = false;
+    opts.app_poll = Duration::from_millis(50);
+    let notices = Arc::new(Mutex::new(Vec::<String>::new()));
+    let n2 = notices.clone();
+    opts.on_request = Some(Arc::new(move |json: &str| {
+        n2.lock().unwrap().push(json.to_string())
+    }));
+    let h = runtime::start(platform, opts).unwrap();
+    let hotkeys_on = || match h.command(Command::Doctor, Duration::from_secs(2)) {
+        Reply::Ok { data } => {
+            serde_json::from_value::<pane_agent::doctor::Live>(data)
+                .unwrap()
+                .hotkeys
+        }
+        r => panic!("{r:?}"),
+    };
+    let count = |s: &str| {
+        notices
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|n| n.contains(s))
+            .count()
+    };
+
+    wait_until(|| count("Hotkeys unavailable") == 1);
+    assert_eq!(hotkeys_on(), Some(false));
+
+    // Reload retries, and says so again while it still fails.
+    let _ = h.command(Command::Reload, Duration::from_secs(2));
+    assert_eq!(count("Hotkeys unavailable"), 2);
+    assert_eq!(hotkeys_on(), Some(false));
+
+    // Once granted, the timer starts the tap without a restart.
+    granted.store(true, Ordering::SeqCst);
+    let t = Instant::now();
+    while hotkeys_on() != Some(true) {
+        assert!(
+            t.elapsed() < Duration::from_secs(8),
+            "hotkeys never retried"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(count("Hotkeys are on"), 1);
+    assert_eq!(count("Hotkeys unavailable"), 2, "timer retries stay quiet");
+
+    h.shutdown(Duration::from_secs(2));
+    let _ = std::fs::remove_dir_all(dir);
+}

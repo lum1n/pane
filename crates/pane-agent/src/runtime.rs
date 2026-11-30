@@ -179,6 +179,9 @@ const PERSIST_DEBOUNCE_MS: u64 = 500;
 const DISPLAY_DEBOUNCE_MS: u64 = 300;
 const INITIAL_SCAN_MS: u64 = 3000;
 const SHUTDOWN_MS: u64 = 3000;
+/// How often to retry the hotkey tap after it failed (Input Monitoring
+/// may be granted while Pane runs).
+const HOTKEY_RETRY_MS: u64 = 5000;
 
 fn install_panic_hook() {
     static ONCE: Once = Once::new();
@@ -277,6 +280,7 @@ pub fn start(platform: Arc<dyn Platform>, opts: Options) -> Result<Handle, Strin
         next_token: 1,
         hotkey_tx,
         hotkeys: None,
+        hotkeys_retry_at: None,
         persist_due: None,
         snapshot_due: None,
         last_snapshot_hash: 0,
@@ -389,6 +393,8 @@ struct Core {
     next_token: u64,
     hotkey_tx: Option<Sender<Command>>,
     hotkeys: Option<Box<dyn HotkeyHandle>>,
+    /// Set while the hotkey tap has failed to start: when to try again.
+    hotkeys_retry_at: Option<u64>,
     persist_due: Option<u64>,
     snapshot_due: Option<u64>,
     last_snapshot_hash: u64,
@@ -480,6 +486,9 @@ impl Core {
         if let Some((_, d)) = &self.shutdown {
             at(*d);
         }
+        if let Some(d) = self.hotkeys_retry_at {
+            at(d);
+        }
         t
     }
 
@@ -557,7 +566,7 @@ impl Core {
             }
             Msg::AxTrusted => {
                 self.trusted = true;
-                self.start_hotkeys();
+                self.start_hotkeys(true);
                 self.snapshot_due = Some(now_ms());
             }
             Msg::Shutdown(done) => {
@@ -581,7 +590,10 @@ impl Core {
         }
     }
 
-    fn start_hotkeys(&mut self) {
+    /// Start the hotkey tap if it is not running. A failure is announced
+    /// when `loud` or on the first failure; later retries (every
+    /// `HOTKEY_RETRY_MS`) stay quiet, and a retry that succeeds says so.
+    fn start_hotkeys(&mut self, loud: bool) {
         if self.hotkeys.is_some() {
             return;
         }
@@ -596,10 +608,21 @@ impl Core {
                 h.set_drag(self.m.config.settings.title_drag);
                 h.set_swipes(self.m.config.settings.trackpad_swipes);
                 self.hotkeys = Some(h);
+                if self.hotkeys_retry_at.take().is_some() {
+                    tracing::info!("hotkeys: started after retry");
+                    self.request(UiRequest::info("Hotkeys are on"));
+                    self.snapshot_due = Some(now_ms());
+                }
             }
             Err(e) => {
-                tracing::warn!("hotkeys: {e}");
-                self.request(UiRequest::warn(format!("Hotkeys unavailable: {e}")));
+                let first = self.hotkeys_retry_at.is_none();
+                if first || loud {
+                    tracing::warn!("hotkeys: {e}");
+                    self.request(UiRequest::warn(format!("Hotkeys unavailable: {e}")));
+                } else {
+                    tracing::debug!("hotkeys retry: {e}");
+                }
+                self.hotkeys_retry_at = Some(now_ms() + HOTKEY_RETRY_MS);
             }
         }
     }
@@ -641,6 +664,13 @@ impl Core {
                         None,
                     );
                 }
+            }
+        }
+        if self.hotkeys_retry_at.is_some_and(|d| d <= now) {
+            if self.trusted {
+                self.start_hotkeys(false);
+            } else {
+                self.hotkeys_retry_at = None;
             }
         }
         if self.persist_due.is_some_and(|d| d <= now) {
@@ -970,7 +1000,13 @@ impl Core {
 
     fn command(&mut self, cmd: Command, reply: Option<Sender<Reply>>) {
         let local = match cmd {
-            Command::Reload => Some(self.load_config()),
+            Command::Reload => {
+                let r = self.load_config();
+                if self.trusted {
+                    self.start_hotkeys(true);
+                }
+                Some(r)
+            }
             Command::ProfileList => Some(Reply::data(&self.profiles)),
             Command::Doctor => Some(Reply::data(&crate::doctor::Live::from_model(
                 &self.m,
