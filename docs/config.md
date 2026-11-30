@@ -271,6 +271,6 @@ A client that reads too slowly (256 lines behind) is disconnected; Pane does not
 | `state.json` | workspaces, trees, weights, visible workspace per display, window placements (written 500 ms after changes, atomically) |
 | `parked.json` | hidden windows and their original frames (written before every park) |
 | `run.lock` | pid of the running instance; a leftover means the last run crashed |
-| `profiles/*.toml` | saved profiles |
+| `profiles/*.toml` | saved profiles, one file per name with characters other than letters, digits, `-`, `_` and spaces turned into `_`; a save is refused when the file already holds a profile of another name (`a/b` and `a_b`, or `Work` and `work` on macOS) |
 | `logs/pane.*.log` | logs, rotated daily; `RUST_LOG=debug` for more |
 | `pane.sock` | CLI socket |

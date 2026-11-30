@@ -99,6 +99,62 @@ pub fn write_profile(path: &Path, p: &Profile) -> Result<(), String> {
     write_atomic(path, p.to_toml()?.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// Read saved profile `name` from `path`. Different names can map to one
+/// file (`Profile::file_stem`, and case-insensitive file systems), so the
+/// file must hold this very name.
+pub fn read_named_profile(path: &Path, name: &str) -> Result<Profile, String> {
+    if !path.exists() {
+        return Err(format!("no profile named `{name}`"));
+    }
+    let p = read_profile(path)?;
+    if p.name != name {
+        return Err(format!(
+            "no profile named `{name}` ({} holds profile `{}`)",
+            path.display(),
+            p.name
+        ));
+    }
+    Ok(p)
+}
+
+/// Fails if `path` holds a profile with a name other than `name`, so saving
+/// or deleting `name` there would lose that profile. A missing or
+/// unreadable file is free.
+pub fn check_profile_file(path: &Path, name: &str) -> Result<(), String> {
+    match read_profile(path) {
+        Ok(p) if p.name != name => Err(format!(
+            "profile `{}` already uses {}; choose another name",
+            p.name,
+            path.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Save `p` at `path` unless the file holds a profile of another name.
+pub fn save_profile(path: &Path, p: &Profile) -> Result<(), String> {
+    check_profile_file(path, &p.name)?;
+    write_profile(path, p)
+}
+
+/// Delete saved profile `name` at `path`, refusing a file that holds a
+/// profile of another name.
+pub fn delete_profile(path: &Path, name: &str) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("no profile named `{name}`"));
+    }
+    if let Ok(p) = read_profile(path) {
+        if p.name != name {
+            return Err(format!(
+                "no profile named `{name}` ({} holds profile `{}`)",
+                path.display(),
+                p.name
+            ));
+        }
+    }
+    fs::remove_file(path).map_err(|e| e.to_string())
+}
+
 /// Edit one table of config.toml as text, keeping comments and layout:
 /// drop the active `key = value` lines of `[table]` for which `remove(key)`
 /// is true, then insert `lines` right after the table header (creating the
@@ -308,6 +364,44 @@ mod tests {
         assert_eq!(read_parked(&p), vec![e]);
         write_parked(&p, &[]).unwrap();
         assert!(!p.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn colliding_profile_names_do_not_share_a_file() {
+        let dir = std::env::temp_dir().join(format!("pane-test-collide-{}", std::process::id()));
+        let named = |name: &str| Profile {
+            name: name.into(),
+            version: pane_core::profile::PROFILE_VERSION,
+            when: None,
+            displays: Vec::new(),
+        };
+        // "a/b", "a?b" and "a_b" all map to `a_b.toml`.
+        assert_eq!(Profile::file_stem("a/b"), Profile::file_stem("a_b"));
+        let path = dir.join(format!("{}.toml", Profile::file_stem("a/b")));
+
+        save_profile(&path, &named("a/b")).unwrap();
+        save_profile(&path, &named("a/b")).unwrap();
+        let e = save_profile(&path, &named("a?b")).unwrap_err();
+        assert!(e.contains("`a/b`"), "{e}");
+        assert_eq!(read_profile(&path).unwrap().name, "a/b");
+
+        assert_eq!(read_named_profile(&path, "a/b").unwrap().name, "a/b");
+        let e = read_named_profile(&path, "a_b").unwrap_err();
+        assert!(e.contains("no profile named `a_b`"), "{e}");
+        assert!(read_named_profile(&dir.join("x.toml"), "x").is_err());
+
+        assert!(delete_profile(&path, "a_b").is_err());
+        assert!(path.exists());
+        delete_profile(&path, "a/b").unwrap();
+        assert!(!path.exists());
+        assert!(delete_profile(&path, "a/b").is_err());
+
+        // An unreadable file can be replaced or removed.
+        fs::write(&path, "not toml [").unwrap();
+        save_profile(&path, &named("a_b")).unwrap();
+        fs::write(&path, "not toml [").unwrap();
+        delete_profile(&path, "a_b").unwrap();
         let _ = fs::remove_dir_all(dir);
     }
 }

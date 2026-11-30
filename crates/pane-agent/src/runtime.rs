@@ -858,9 +858,7 @@ impl Core {
             return;
         }
         self.active_saved = want.map(|n| {
-            let p = persist::read_profile(&self.paths.profile(n))
-                .ok()
-                .filter(|p| p.name == *n);
+            let p = persist::read_named_profile(&self.paths.profile(n), n).ok();
             (n.clone(), p)
         });
     }
@@ -871,8 +869,7 @@ impl Core {
             .map(str::to_string)
             .or_else(|| self.m.active_profile.clone())
             .ok_or("no profile is active")?;
-        let saved = persist::read_profile(&self.paths.profile(&name))
-            .map_err(|_| format!("no profile named `{name}`"))?;
+        let saved = persist::read_named_profile(&self.paths.profile(&name), &name)?;
         let live = pane_core::reducer::capture(&self.m, &name);
         Ok(drift::diff(&saved, &live, &self.m.displays, &self.m.config))
     }
@@ -883,7 +880,7 @@ impl Core {
             Ok(d) => d,
             Err(e) => return Reply::err(e),
         };
-        let r = persist::write_profile(&self.paths.profile(&d.name), &d.updated);
+        let r = persist::save_profile(&self.paths.profile(&d.name), &d.updated);
         self.refresh_profiles();
         match r {
             Ok(()) => Reply::data(&d.updated),
@@ -1024,22 +1021,22 @@ impl Core {
             Command::ProfileCapture { ref name } => {
                 let name = name.as_deref().unwrap_or("Captured");
                 let mut p = pane_core::reducer::capture(&self.m, name);
-                p.when = persist::read_profile(&self.paths.profile(name))
+                p.when = persist::read_named_profile(&self.paths.profile(name), name)
                     .ok()
                     .and_then(|old| old.when);
                 Some(Reply::data(&p))
             }
-            Command::ProfileLoad { ref name } => {
-                Some(match persist::read_profile(&self.paths.profile(name)) {
+            Command::ProfileLoad { ref name } => Some(
+                match persist::read_named_profile(&self.paths.profile(name), name) {
                     Ok(p) => Reply::data(&p),
                     Err(e) => Reply::err(e),
-                })
-            }
+                },
+            ),
             Command::ProfileSave {
                 ref profile,
                 startup,
             } => {
-                let r = persist::write_profile(&self.paths.profile(&profile.name), profile);
+                let r = persist::save_profile(&self.paths.profile(&profile.name), profile);
                 self.refresh_profiles();
                 Some(match r {
                     Ok(()) if startup => {
@@ -1055,17 +1052,14 @@ impl Core {
                 })
             }
             Command::ProfileDelete { ref name } => {
-                let r = std::fs::remove_file(self.paths.profile(name));
+                let r = persist::delete_profile(&self.paths.profile(name), name);
                 self.refresh_profiles();
-                Some(
-                    r.map(|_| Reply::ok())
-                        .unwrap_or_else(|e| Reply::err(e.to_string())),
-                )
+                Some(r.map(|()| Reply::ok()).unwrap_or_else(Reply::err))
             }
             Command::ProfileApply {
                 name: Some(ref name),
                 profile: None,
-            } => match persist::read_profile(&self.paths.profile(name)) {
+            } => match persist::read_named_profile(&self.paths.profile(name), name) {
                 Ok(p) => {
                     self.forward(
                         Command::ProfileApply {
@@ -1185,9 +1179,9 @@ impl Core {
 
     fn profile_when(&mut self, name: &str, here: bool) -> Reply {
         let path = self.paths.profile(name);
-        let mut p = match persist::read_profile(&path) {
+        let mut p = match persist::read_named_profile(&path, name) {
             Ok(p) => p,
-            Err(_) => return Reply::err(format!("no profile named `{name}`")),
+            Err(e) => return Reply::err(e),
         };
         if here {
             if self.m.displays.is_empty() {
