@@ -269,6 +269,44 @@ fn runtime_tiles_parks_persists_and_restores() {
     let cfg = std::fs::read_to_string(dir.join("config.toml")).unwrap();
     assert!(cfg.contains("startup_profile = \"desk\""));
 
+    // Names sharing a file (`desk.toml`) don't overwrite, load or delete each other.
+    let Reply::Ok { data } = h.command(
+        Command::ProfileLoad {
+            name: "desk".into(),
+        },
+        Duration::from_secs(2),
+    ) else {
+        panic!()
+    };
+    let mut other: pane_core::profile::Profile = serde_json::from_value(data).unwrap();
+    other.name = "desk ".into();
+    let r = h.command(
+        Command::ProfileSave {
+            profile: other,
+            startup: false,
+        },
+        Duration::from_secs(2),
+    );
+    assert!(matches!(r, Reply::Error { .. }), "{r:?}");
+    for cmd in [
+        Command::ProfileLoad {
+            name: " desk".into(),
+        },
+        Command::ProfileDelete {
+            name: "desk  ".into(),
+        },
+        Command::ProfileDiff {
+            name: Some(" desk ".into()),
+        },
+    ] {
+        let r = h.command(cmd, Duration::from_secs(2));
+        assert!(matches!(r, Reply::Error { .. }), "{r:?}");
+    }
+    assert_eq!(
+        h.command(Command::ProfileList, Duration::from_secs(2)),
+        Reply::data(&vec!["desk"])
+    );
+
     // The palette's search sees the saved profiles.
     let Reply::Ok { data } = h.command(
         Command::Search {
