@@ -117,7 +117,7 @@ impl Platform for Fake {
     fn emergency_restore(&self) -> usize {
         0
     }
-    fn sweep_all(&self, _known: &[(WindowId, Rect)]) -> usize {
+    fn sweep_all(&self, _displays: &[(Rect, Rect)], _known: &[(WindowId, Rect)]) -> usize {
         0
     }
     fn start_hotkeys(
@@ -332,7 +332,7 @@ fn stale_lock_triggers_restore_and_busy_lock_refuses() {
         fn emergency_restore(&self) -> usize {
             0
         }
-        fn sweep_all(&self, _k: &[(WindowId, Rect)]) -> usize {
+        fn sweep_all(&self, _d: &[(Rect, Rect)], _k: &[(WindowId, Rect)]) -> usize {
             0
         }
         fn start_hotkeys(
