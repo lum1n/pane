@@ -201,15 +201,13 @@ pub fn start(platform: Arc<dyn Platform>, opts: Options) -> Result<Handle, Strin
         .ensure()
         .map_err(|e| format!("cannot create {}: {e}", paths.root.display()))?;
 
-    let crashed = match lockfile::acquire(&paths.lock(), |p| platform.is_alive(p))
-        .map_err(|e| e.to_string())?
-    {
+    let (lock, crashed) = match lockfile::acquire(&paths.lock()).map_err(|e| e.to_string())? {
         LockOutcome::Busy { pid } => return Err(format!("Pane is already running (pid {pid})")),
-        LockOutcome::Stale { pid } => {
+        LockOutcome::Stale { pid, lock } => {
             tracing::warn!(pid, "previous run did not exit cleanly");
-            true
+            (lock, true)
         }
-        LockOutcome::Clean => false,
+        LockOutcome::Clean(lock) => (lock, false),
     };
     let leftovers = if crashed {
         persist::read_parked(&paths.parked())
@@ -269,6 +267,7 @@ pub fn start(platform: Arc<dyn Platform>, opts: Options) -> Result<Handle, Strin
         m: model,
         platform: platform.clone(),
         paths: paths.clone(),
+        lock: Some(lock),
         on_snapshot: opts.on_snapshot.clone(),
         on_request: opts.on_request.clone(),
         subscribers: Vec::new(),
@@ -379,6 +378,8 @@ struct Core {
     m: Model,
     platform: Arc<dyn Platform>,
     paths: Paths,
+    /// Held until the clean exit releases it.
+    lock: Option<lockfile::Lock>,
     on_snapshot: Option<Sink>,
     on_request: Option<Sink>,
     subscribers: Vec<Subscriber>,
@@ -1201,7 +1202,9 @@ impl Core {
             w.send(WorkerCmd::Quit);
         }
         let _ = std::fs::remove_file(self.paths.socket());
-        lockfile::release(&self.paths.lock());
+        if let Some(lock) = self.lock.take() {
+            lock.release();
+        }
         self.stopped.store(true, Ordering::Release);
         let _ = done.send(());
         tracing::info!("clean exit");
