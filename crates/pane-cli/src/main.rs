@@ -287,7 +287,12 @@ fn offline_recover(paths: &Paths) -> ExitCode {
         .into_iter()
         .map(|e| (e.wid, e.original))
         .collect();
-    let n = pane_macos::recovery::sweep_all(&known);
+    // The CLI's own main thread, so reading NSScreen here is fine.
+    let displays: Vec<_> = pane_macos::display::displays()
+        .into_iter()
+        .map(|d| (d.frame, d.visible_frame))
+        .collect();
+    let n = pane_macos::recovery::sweep_all(&displays, &known);
     let _ = pane_agent::persist::write_parked(&paths.parked(), &[]);
     println!("Pane is not running; restored {n} window(s).");
     ExitCode::SUCCESS

@@ -762,9 +762,11 @@ impl Core {
                         });
                     }
                     if all_apps {
+                        // Displays come from the model: the sweep thread
+                        // must not touch NSScreen.
                         let p = self.platform.clone();
                         std::thread::spawn(move || {
-                            let n = p.sweep_all(&known);
+                            let n = p.sweep_all(&displays, &known);
                             tracing::info!(n, "swept all apps");
                         });
                     }

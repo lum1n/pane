@@ -49,8 +49,9 @@ pub trait Platform: Send + Sync + 'static {
     }
     /// Restore every parked window from the AX mirror (panic path).
     fn emergency_restore(&self) -> usize;
-    /// Pull windows of every app off park corners.
-    fn sweep_all(&self, known: &[(WindowId, Rect)]) -> usize;
+    /// Pull windows of every app off park corners. `displays` =
+    /// (frame, visible_frame), passed in so this can run off the main thread.
+    fn sweep_all(&self, displays: &[(Rect, Rect)], known: &[(WindowId, Rect)]) -> usize;
     /// Hotkeys, plus the hold-the-modifier-and-point gesture when
     /// `gesture` is set. Both send their commands on `tx`.
     fn start_hotkeys(
@@ -109,7 +110,7 @@ impl Platform for NullPlatform {
     fn emergency_restore(&self) -> usize {
         0
     }
-    fn sweep_all(&self, _known: &[(WindowId, Rect)]) -> usize {
+    fn sweep_all(&self, _displays: &[(Rect, Rect)], _known: &[(WindowId, Rect)]) -> usize {
         0
     }
     fn start_hotkeys(
@@ -191,8 +192,8 @@ pub mod mac {
         fn warp_pointer(&self, rect: Rect) {
             m::pointer::warp_into(rect);
         }
-        fn sweep_all(&self, known: &[(WindowId, Rect)]) -> usize {
-            m::recovery::sweep_all(known)
+        fn sweep_all(&self, displays: &[(Rect, Rect)], known: &[(WindowId, Rect)]) -> usize {
+            m::recovery::sweep_all(displays, known)
         }
         fn start_hotkeys(
             &self,

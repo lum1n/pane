@@ -95,14 +95,11 @@ pub fn sweep_app(pid: i32, displays: &[(Rect, Rect)], known: &[(WindowId, Rect)]
 }
 
 /// Sweep every app with windows. Used by `pane recover --all-apps` and when
-/// no agent is running.
-pub fn sweep_all(known: &[(WindowId, Rect)]) -> usize {
-    let displays: Vec<(Rect, Rect)> = crate::display::displays()
-        .into_iter()
-        .map(|d| (d.frame, d.visible_frame))
-        .collect();
+/// no agent is running. `displays` = (frame, visible_frame); the caller
+/// reads them (NSScreen) on the main thread, so this is safe off it.
+pub fn sweep_all(displays: &[(Rect, Rect)], known: &[(WindowId, Rect)]) -> usize {
     crate::apps::window_owner_pids()
         .into_iter()
-        .map(|pid| sweep_app(pid, &displays, known))
+        .map(|pid| sweep_app(pid, displays, known))
         .sum()
 }
