@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::display::Display;
+use crate::display::{Display, DisplayRef};
 use crate::geometry::{Direction, Orientation};
 use crate::tree::{AppSlot, InsertAt, Leaf, NodeId, SerNode, Tree};
 
@@ -108,6 +108,12 @@ fn version_one() -> u32 {
 pub struct ProfileDisplay {
     /// Display reference in short form (`left`, `main`, `uuid:...`, a config alias).
     pub display: String,
+    /// UUID of the display this entry was captured on. Tried before
+    /// `display`, so a position like `right` cannot swap with another
+    /// screen when the arrangement is ambiguous (stacked monitors); `display`
+    /// is the fallback when that screen is not connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
     /// Workspace name on that display ("1", "2", "web").
     pub workspace: String,
     pub tree: SerNode,
@@ -115,6 +121,17 @@ pub struct ProfileDisplay {
     /// its first workspace in the profile.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub visible: bool,
+}
+
+impl ProfileDisplay {
+    /// The connected display this entry is for: the one with its `uuid`
+    /// if connected, else what its `display` reference resolves to.
+    pub fn resolve<'a>(&self, displays: &'a [Display], config: &Config) -> Option<&'a Display> {
+        self.uuid
+            .as_deref()
+            .and_then(|u| DisplayRef::Uuid(u.to_string()).resolve(displays))
+            .or_else(|| config.display_ref(&self.display).resolve(displays))
+    }
 }
 
 impl Profile {
@@ -346,10 +363,12 @@ pub fn edit(profile: &Profile, op: &ProfileEdit) -> Result<Profile, String> {
             display,
             display_ref,
         } => {
-            p.displays
-                .get_mut(*display)
-                .ok_or("no such display")?
-                .display = display_ref.clone();
+            let d = p.displays.get_mut(*display).ok_or("no such display")?;
+            if d.display != *display_ref {
+                d.display = display_ref.clone();
+                // The pinned screen was for the old reference.
+                d.uuid = None;
+            }
             return Ok(p);
         }
         ProfileEdit::AddDisplay {
@@ -367,8 +386,15 @@ pub fn edit(profile: &Profile, op: &ProfileEdit) -> Result<Profile, String> {
                     "workspace {workspace} is already in this profile for that display"
                 ));
             }
+            // Another workspace on the same display: pinned to the same screen.
+            let uuid = p
+                .displays
+                .iter()
+                .find(|d| d.display == *display_ref)
+                .and_then(|d| d.uuid.clone());
             p.displays.push(ProfileDisplay {
                 display: display_ref.clone(),
+                uuid,
                 workspace: workspace.clone(),
                 tree: SerNode::empty(),
                 visible: false,
@@ -487,11 +513,74 @@ mod tests {
             when: None,
             displays: vec![ProfileDisplay {
                 display: "left".into(),
+                uuid: None,
                 workspace: "1".into(),
                 tree: SerNode::empty(),
                 visible: false,
             }],
         }
+    }
+
+    #[test]
+    fn entry_resolves_its_uuid_before_its_reference() {
+        use crate::display::testutil::{subset, three};
+        let cfg = Config::default();
+        // Captured as `right` on R, but the ranks have since swapped (a
+        // stacked arrangement read differently): R is now in the middle.
+        let mut ds = three();
+        ds[1].position_rank = 2;
+        ds[2].position_rank = 1;
+        let mut pd = base().displays.remove(0);
+        pd.display = "right".into();
+        assert_eq!(pd.resolve(&ds, &cfg).unwrap().id, "C");
+        pd.uuid = Some("r".into());
+        assert_eq!(pd.resolve(&ds, &cfg).unwrap().id, "R");
+        // Its screen is gone: the reference decides.
+        assert_eq!(pd.resolve(&subset(&["L", "C"]), &cfg).unwrap().id, "C");
+    }
+
+    #[test]
+    fn changing_an_entrys_display_unpins_it() {
+        let mut p = base();
+        p.displays[0].uuid = Some("L".into());
+        let same = edit(
+            &p,
+            &ProfileEdit::SetDisplay {
+                display: 0,
+                display_ref: "left".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(same.displays[0].uuid.as_deref(), Some("L"));
+        let added = edit(
+            &p,
+            &ProfileEdit::AddDisplay {
+                display_ref: "left".into(),
+                workspace: "2".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(added.displays[1].uuid.as_deref(), Some("L"));
+        let moved = edit(
+            &p,
+            &ProfileEdit::SetDisplay {
+                display: 0,
+                display_ref: "right".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(moved.displays[0].display, "right");
+        assert_eq!(moved.displays[0].uuid, None);
+    }
+
+    #[test]
+    fn uuid_round_trips_and_is_omitted_when_unset() {
+        let mut p = base();
+        assert!(!p.to_toml().unwrap().contains("uuid"));
+        p.displays[0].uuid = Some("37D8832A".into());
+        let t = p.to_toml().unwrap();
+        assert!(t.contains("uuid = \"37D8832A\""));
+        assert_eq!(Profile::from_toml(&t).unwrap(), p);
     }
 
     #[test]

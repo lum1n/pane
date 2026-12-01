@@ -2699,6 +2699,7 @@ pub fn capture(m: &Model, name: &str) -> Profile {
             }
             displays.push(ProfileDisplay {
                 display: display_ref_for(m, i),
+                uuid: Some(d.id.clone()),
                 workspace: ws.name.clone(),
                 tree: tree.unwrap_or_else(SerNode::empty),
                 visible,
@@ -2776,12 +2777,7 @@ pub fn apply_profile(m: &mut Model, p: &Profile, fx: &mut Vec<Effect>) -> Reply 
     // Per display: has an entry marked `visible` been applied yet?
     let mut shown: BTreeMap<String, bool> = BTreeMap::new();
     for pd in &p.displays {
-        let Some(d) = m
-            .config
-            .display_ref(&pd.display)
-            .resolve(&m.displays)
-            .map(|d| d.id.clone())
-        else {
+        let Some(d) = pd.resolve(&m.displays, &m.config).map(|d| d.id.clone()) else {
             missing.push(pd.display.clone());
             continue;
         };

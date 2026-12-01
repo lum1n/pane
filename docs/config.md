@@ -170,6 +170,8 @@ These forms work in `[[workspace]].display`, `[[rule]].display` and profile file
 - `uuid:<UUID>`, or a bare UUID;
 - `name:<substring>`, or any other text, matched against the display name.
 
+A captured profile also pins each `[[display]]` entry to the screen it came from with `uuid = "<UUID>"` next to its `display`. While that screen is connected the entry goes to it, so `center` and `right` cannot swap when the arrangement is read differently (stacked monitors, for one); otherwise `display` decides. Delete the `uuid` line to go by the reference alone. Changing an entry's display in the editor drops its `uuid`.
+
 ## Profiles that follow the displays
 
 A profile with a `[when]` block applies by itself when the connected displays come to match it, such as three monitors at the office and the laptop alone on the train. **Apply “NAME” on These Displays Automatically** in the menu's Profiles submenu writes one for the active profile, and so does `pane profile auto NAME`. You can also write one in `profiles/NAME.toml` yourself:

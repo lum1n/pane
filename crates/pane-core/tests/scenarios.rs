@@ -743,6 +743,11 @@ fn profile_capture_and_apply_launches_missing_apps() {
     let profile = capture(&s.m, "work");
     assert_eq!(profile.displays.len(), 3);
     assert_eq!(profile.displays[1].display, "center");
+    assert_eq!(
+        profile.displays[1].uuid.as_deref(),
+        Some(s.m.displays[1].id.as_str()),
+        "each entry is pinned to the screen it was captured on"
+    );
     let before = (s.frame(1), s.frame(2));
 
     // Everything running: nothing launched, nothing closed.
@@ -1168,12 +1173,14 @@ fn profile_stays_until_another_is_applied() {
         displays: vec![
             pane_core::profile::ProfileDisplay {
                 display: "center".into(),
+                uuid: None,
                 workspace: "1".into(),
                 tree: two_up("com.apple.mail", "com.apple.Safari"),
                 visible: true,
             },
             pane_core::profile::ProfileDisplay {
                 display: "center".into(),
+                uuid: None,
                 workspace: "2".into(),
                 tree: slot("com.apple.Terminal"),
                 visible: false,
@@ -2622,6 +2629,7 @@ fn columns_layout_spreads_tiles_and_keeps_n_columns() {
         when: None,
         displays: vec![pane_core::profile::ProfileDisplay {
             display: "center".into(),
+            uuid: None,
             workspace: "1".into(),
             tree: slot("a"),
             visible: true,
@@ -2857,6 +2865,7 @@ fn undo_reverts_a_profile_apply() {
         when: None,
         displays: vec![pane_core::profile::ProfileDisplay {
             display: "center".into(),
+            uuid: None,
             workspace: "3".into(),
             tree: two_up("com.apple.mail", "com.apple.Safari"),
             visible: true,
@@ -3011,12 +3020,14 @@ fn hidden_profile_slot_does_not_take_windows_of_a_running_app() {
         displays: vec![
             pane_core::profile::ProfileDisplay {
                 display: "center".into(),
+                uuid: None,
                 workspace: "1".into(),
                 tree: slot("com.apple.Safari"),
                 visible: true,
             },
             pane_core::profile::ProfileDisplay {
                 display: "center".into(),
+                uuid: None,
                 workspace: "2".into(),
                 tree: slot("com.apple.Safari"),
                 visible: false,
@@ -3179,6 +3190,7 @@ fn one_slot_profile(bundle: &str) -> pane_core::profile::Profile {
         when: None,
         displays: vec![pane_core::profile::ProfileDisplay {
             display: "center".into(),
+            uuid: None,
             workspace: "1".into(),
             tree: two_up("com.example.term", bundle),
             visible: true,
