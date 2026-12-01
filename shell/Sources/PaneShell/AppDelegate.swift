@@ -16,11 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.image = StatusIconRenderer.placeholder()
         statusItem.button?.imagePosition = .imageOnly
         statusItem.button?.toolTip = "Pane"
-        // No `statusItem.menu`: a click on a window's tile focuses it, any
-        // other click opens the menu (see `statusClicked`).
-        statusItem.button?.target = self
-        statusItem.button?.action = #selector(statusClicked(_:))
-        statusItem.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        statusItem.menu = statusMenu.menu
         // Full-colour icons (app icons on) follow light and dark menu bars.
         appearanceObservation = statusItem.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.redrawIcon() } }
@@ -118,33 +114,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.toolTip = s?.profile_drift == true
             ? "Pane: the desk differs from “\(s?.active_profile ?? "")”"
             : "Pane"
-    }
-
-    /// Left click on a window's tile in the icon focuses that window; a
-    /// click anywhere else, on the focused tile, or a right/control click
-    /// opens the menu.
-    @objc private func statusClicked(_ sender: NSStatusBarButton) {
-        if let event = NSApp.currentEvent, event.type == .leftMouseDown,
-           !event.modifierFlags.contains(.control),
-           let s = PaneCore.shared.snapshot, let image = sender.image {
-            let p = sender.convert(event.locationInWindow, from: nil)
-            // The image is centred in the button; the layout's origin is top left.
-            let fromTop = sender.isFlipped ? p.y : sender.bounds.height - p.y
-            let point = CGPoint(
-                x: p.x - (sender.bounds.width - image.size.width) / 2,
-                y: fromTop - (sender.bounds.height - image.size.height) / 2
-            )
-            if let t = StatusIconRenderer.tile(at: point, in: s), let wid = t.wid, !t.focused {
-                if case let .error(m) = PaneCore.shared.send(["cmd": "focus-window", "wid": Int(wid)]) {
-                    NoticeHUD.shared.show(m, symbol: NoticeHUD.errorSymbol)
-                }
-                return
-            }
-        }
-        // Attach the menu just for this click so the next one is ours again.
-        statusItem.menu = statusMenu.menu
-        sender.performClick(nil)
-        statusItem.menu = nil
     }
 
     func showEditor() {

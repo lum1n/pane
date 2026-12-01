@@ -84,7 +84,7 @@ Profiles can follow your displays. Apply a profile, then choose **Apply “NAME�
 
 When the desk no longer matches the active profile (you moved, added or closed windows, or resized tiles in a workspace the profile describes), a dot appears at the top right of the menu bar icon. **Update “NAME” from Current Desk…** in the Profiles submenu opens the Profile Editor with the saved profile and the desk side by side, one row per display and workspace, marking apps that are gone or new. **Update Profile** saves the desk into the profile; **Edit Before Saving** opens the result in the editor. **Compare with Desk** in the editor does the same for the open profile, and `pane profile diff|update [NAME]` from a terminal. See [docs/config.md](docs/config.md#profile-drift).
 
-The menu bar icon draws your desk: each display, the visible workspace's tiles with their app icons, and the name of the workspace you are on if you gave it one. Click a window's tile to focus it; click anywhere else (or right-click) for the menu. Name workspaces in `config.toml`, shown in the icon, the menu and the palette:
+The menu bar icon draws your desk: each display, the visible workspace's tiles with their app icons, and the name of the workspace you are on if you gave it one. Click it for the menu. Name workspaces in `config.toml`, shown in the icon, the menu and the palette:
 
 ```toml
 [workspace_names]

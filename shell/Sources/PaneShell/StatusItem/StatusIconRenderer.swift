@@ -13,8 +13,7 @@ import AppKit
 enum StatusIconRenderer {
     static let height: CGFloat = 18
 
-    /// Where everything goes, in image points (origin top left). Shared by
-    /// drawing and `tile(at:)`, so a click hits what was drawn.
+    /// Where everything goes, in image points (origin top left).
     struct Layout {
         struct Box { var display: SnapDisplay; var rect: CGRect }
         struct Tile { var tile: SnapTile; var rect: CGRect }
@@ -79,11 +78,6 @@ enum StatusIconRenderer {
             l.size.width = ceil(width + nameGap + ts.width + 1)
         }
         return l
-    }
-
-    /// The window tile under `point` (image points, origin top left).
-    static func tile(at point: CGPoint, in s: Snapshot) -> SnapTile? {
-        layout(s)?.tiles.last(where: { $0.tile.wid != nil && $0.rect.insetBy(dx: -0.5, dy: -0.5).contains(point) })?.tile
     }
 
     static func render(_ snapshot: Snapshot?, dark: Bool = false) -> NSImage {
