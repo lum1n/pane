@@ -1162,9 +1162,10 @@ impl Core {
             tracing::info!("displays changed; no profile is meant for them");
             return false;
         };
-        if self.m.active_profile.as_deref() == Some(p.name.as_str()) {
-            return false;
-        }
+        // Applied again even when it is already the active profile: while
+        // the desk was different, macOS moved windows, apps opened new ones
+        // and workspaces were hosted elsewhere. Coming back to this desk
+        // means coming back to its profile.
         tracing::info!(profile = %p.name, "displays changed; applying their profile");
         self.request(UiRequest::info(format!("Applied profile “{}”", p.name)));
         self.command(

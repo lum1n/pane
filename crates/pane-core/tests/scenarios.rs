@@ -3164,3 +3164,169 @@ fn min_size_is_still_learned_after_a_burst_of_frames() {
     assert!((min.w - between.w).abs() <= 2.0, "{min:?}");
     assert_eq!(s.m.windows[&WindowId(1)].mode, WindowMode::Tiled);
 }
+
+fn dialog_probe(pid: Pid, wid: u32, title: &str, frame: Rect) -> WindowProbe {
+    WindowProbe {
+        role: WindowRole::Dialog,
+        ..probe(pid, wid, title, frame)
+    }
+}
+
+fn one_slot_profile(bundle: &str) -> pane_core::profile::Profile {
+    pane_core::profile::Profile {
+        name: "desk".into(),
+        version: 1,
+        when: None,
+        displays: vec![pane_core::profile::ProfileDisplay {
+            display: "center".into(),
+            workspace: "1".into(),
+            tree: two_up("com.example.term", bundle),
+            visible: true,
+        }],
+    }
+}
+
+/// Some apps (Rex) report their main window as an `AXDialog`. Named in a
+/// profile, such a window still fills its slot instead of floating
+/// wherever it happens to be.
+#[test]
+fn dialog_subrole_window_fills_its_profile_slot() {
+    let mut s = Sim::new();
+    s.tick(2000);
+    s.launch(100, "com.example.term");
+    s.window(100, 1, "term", CENTER);
+    s.launch(200, "com.superlogical.rex");
+    s.frames.insert(WindowId(2), CENTER);
+    s.ev(Event::WindowsDiscovered {
+        pid: 200,
+        windows: vec![dialog_probe(200, 2, "zsh", CENTER)],
+        initial: false,
+    });
+    assert_eq!(s.m.windows[&WindowId(2)].mode, WindowMode::Floating);
+    // On C/2, as after a reconnect.
+    s.cmd(Command::Workspace { name: "2".into() });
+    s.cmd(Command::FocusWindow { wid: 2 });
+    s.cmd(Command::MoveToWorkspace { name: "2".into() });
+    assert_eq!(s.m.windows[&WindowId(2)].workspace, "C/2");
+
+    let r = s.cmd(Command::ProfileApply {
+        name: None,
+        profile: Some(one_slot_profile("com.superlogical.rex")),
+    });
+    assert!(matches!(r, Reply::Ok { .. }), "{r:?}");
+    let w = &s.m.windows[&WindowId(2)];
+    assert_eq!((w.workspace.as_str(), w.mode), ("C/1", WindowMode::Tiled));
+    assert!(s.launches.is_empty(), "nothing to launch: {:?}", s.launches);
+    assert!(s.on_screen(2) && s.frame(2).w < 1000.0, "{:?}", s.frame(2));
+
+    // The app restarts: its new (dialog-subrole) window takes the slot back.
+    s.ev(Event::AppTerminated { pid: 200 });
+    s.launch(201, "com.superlogical.rex");
+    s.frames.insert(WindowId(3), CENTER);
+    s.ev(Event::WindowsDiscovered {
+        pid: 201,
+        windows: vec![dialog_probe(201, 3, "zsh", CENTER)],
+        initial: true,
+    });
+    let w = &s.m.windows[&WindowId(3)];
+    assert_eq!((w.workspace.as_str(), w.mode), ("C/1", WindowMode::Tiled));
+    assert_eq!(w.reason, "profile slot");
+
+    // A small, non-resizable dialog of the same app still floats.
+    s.frames
+        .insert(WindowId(4), Rect::new(0.0, 0.0, 300.0, 200.0));
+    s.ev(Event::WindowsDiscovered {
+        pid: 201,
+        windows: vec![WindowProbe {
+            resizable: false,
+            ..dialog_probe(201, 4, "Settings", Rect::new(0.0, 0.0, 300.0, 200.0))
+        }],
+        initial: false,
+    });
+    assert_eq!(s.m.windows[&WindowId(4)].mode, WindowMode::Floating);
+}
+
+/// While displays come and go, macOS activates apps; that must not switch
+/// what a display shows.
+#[test]
+fn activations_while_displays_settle_do_not_switch_workspaces() {
+    let mut s = Sim::new();
+    s.tick(2000);
+    s.launch(100, "a");
+    s.window(100, 1, "one", CENTER);
+    s.cmd(Command::Workspace { name: "2".into() });
+    s.window(100, 2, "two", CENTER);
+    s.cmd(Command::Workspace { name: "1".into() });
+    s.tick(2000);
+    assert_eq!(s.m.visible["C"], "C/1");
+
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["C"]),
+    });
+    s.tick(500);
+    s.focus(100, 2);
+    assert_eq!(s.m.visible["C"], "C/1", "activation during settle ignored");
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C", "R"]),
+    });
+    s.tick(2500);
+    s.focus(100, 2);
+    assert_eq!(
+        s.m.visible["C"], "C/1",
+        "the settle restarts on each change"
+    );
+    // Once settled, Cmd-Tab follows again.
+    s.tick(1000);
+    s.focus(100, 2);
+    assert_eq!(s.m.visible["C"], "C/2");
+}
+
+/// When a display comes back, macOS moves windows it remembers onto it. A
+/// float shown on another display does not join the returning display's
+/// workspace; it goes back where it was.
+#[test]
+fn float_moved_by_macos_keeps_its_workspace() {
+    let mut s = Sim::new();
+    s.tick(2000);
+    s.launch(100, "a");
+    s.window(100, 1, "float", Rect::new(300.0, 100.0, 600.0, 400.0));
+    s.cmd(Command::FocusWindow { wid: 1 });
+    s.cmd(Command::ToggleFloat);
+    assert_eq!(s.m.windows[&WindowId(1)].mode, WindowMode::Floating);
+    assert_eq!(s.m.windows[&WindowId(1)].workspace, "C/1");
+    let home = s.frame(1);
+    s.tick(2000);
+
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C"]),
+    });
+    s.tick(4000);
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C", "R"]),
+    });
+    let pushed = Rect::new(2100.0, 100.0, 600.0, 400.0);
+    s.frames.insert(WindowId(1), pushed);
+    s.tick(400);
+    s.ev(Event::WindowFrameChanged {
+        pid: 100,
+        wid: WindowId(1),
+        frame: pushed,
+    });
+    s.tick(1000);
+    assert_eq!(s.m.windows[&WindowId(1)].workspace, "C/1");
+    assert!(
+        s.frame(1).approx_eq(&home, 1.0),
+        "{:?} vs {home:?}",
+        s.frame(1)
+    );
+
+    // After the settle, dragging it to R is the user's doing again.
+    s.tick(3000);
+    s.frames.insert(WindowId(1), pushed);
+    s.ev(Event::WindowFrameChanged {
+        pid: 100,
+        wid: WindowId(1),
+        frame: pushed,
+    });
+    assert_eq!(s.m.windows[&WindowId(1)].workspace, "R/1");
+}

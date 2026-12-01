@@ -284,6 +284,34 @@ pub fn float_reason(w: &WindowTraits, below: f64) -> Option<&'static str> {
     None
 }
 
+/// Can a window of this kind fill a profile slot? Standard windows can, and
+/// so can dialog, panel or unusual-subrole windows that otherwise behave
+/// like main windows (resizable, not modal, big enough): some apps (Rex,
+/// for one) report their only window as `AXDialog`, and naming the app in
+/// a profile is the user asking for it to be tiled there. Sheets and
+/// popovers never fill slots.
+pub fn slot_role_ok(role: WindowRole, resizable: bool) -> bool {
+    match role {
+        WindowRole::Standard => true,
+        WindowRole::Dialog | WindowRole::Floating | WindowRole::Other => resizable,
+        WindowRole::Sheet | WindowRole::Popover => false,
+    }
+}
+
+/// [`slot_role_ok`] plus everything else auto-float checks, as if the
+/// window were a standard one.
+pub fn slot_eligible(w: &WindowTraits, below: f64) -> bool {
+    slot_role_ok(w.role, w.resizable)
+        && float_reason(
+            &WindowTraits {
+                role: WindowRole::Standard,
+                ..w.clone()
+            },
+            below,
+        )
+        .is_none()
+}
+
 pub fn should_auto_float(w: &WindowTraits, below: f64) -> bool {
     float_reason(w, below).is_some()
 }

@@ -14,7 +14,7 @@ use crate::geometry::{neighbor_in_direction, Direction, Orientation, Point, Rect
 use crate::gesture::{DragPhase, GesturePhase};
 use crate::identity::{match_windows, PlacementRecord, WindowFingerprint};
 use crate::model::{
-    AppInfo, Gesture, Model, PendingLaunch, PendingSlot, WindowInfo, WindowMode,
+    AppInfo, Gesture, Model, PendingLaunch, PendingSlot, WindowInfo, WindowMode, DISPLAY_SETTLE_MS,
     FOLLOW_SUPPRESS_MS, GHOST_TTL_MS, MAX_RECORDS_PER_APP, PENDING_SLOT_MS, RESYNC_DELAY_MS,
     UNRESPONSIVE_AFTER_MS, WATCHDOG_MS,
 };
@@ -240,6 +240,14 @@ fn reduce_event(m: &mut Model, ev: Event, now_ms: u64) -> Vec<Effect> {
         Event::DisplaysChanged { mut displays } => {
             cancel_gesture(m, &mut fx);
             rank_displays(&mut displays);
+            // A real change of a known desk (not the first report at start,
+            // nor a repeat of the same displays).
+            let reconfigured = !m.displays.is_empty()
+                && (m.displays.len() != displays.len()
+                    || m.displays
+                        .iter()
+                        .zip(&displays)
+                        .any(|(a, b)| a.id != b.id || a.frame != b.frame));
             m.displays = displays;
             reassign(m);
             for d in &m.displays {
@@ -248,6 +256,13 @@ fn reduce_event(m: &mut Model, ev: Event, now_ms: u64) -> Vec<Effect> {
             }
             m.known_displays = m.displays.iter().map(|d| d.id.clone()).collect();
             m.resync_at = Some(now_ms + RESYNC_DELAY_MS);
+            // macOS now moves windows off the displays that went away and
+            // activates apps as it does: none of that is the user switching
+            // workspaces or dragging a float to another display.
+            if reconfigured {
+                m.display_settle_until = now_ms + DISPLAY_SETTLE_MS;
+                m.suppress_follow_until = m.suppress_follow_until.max(m.display_settle_until);
+            }
             m.layout_dirty = true;
             fx.push(Effect::PersistState);
             fx.push(Effect::Snapshot);
@@ -693,10 +708,14 @@ fn discover(
         // 2. A profile slot waiting for this app (any time, not just right
         //    after applying: the profile stays until another is applied).
         let mut claimed: Option<crate::tree::AppSlot> = None;
-        if target.is_none()
-            && d.action == RuleAction::Tile
-            && p.role == crate::rules::WindowRole::Standard
-        {
+        let fills_slot = match (d.explicit, d.action) {
+            (_, RuleAction::Ignore) | (true, RuleAction::Float) => false,
+            (true, RuleAction::Tile) => crate::rules::slot_role_ok(p.role, p.resizable),
+            (false, _) => {
+                crate::rules::slot_eligible(&traits(&p, &app), m.config.settings.auto_float_below)
+            }
+        };
+        if target.is_none() && fills_slot {
             if let Some((ws, node, slot)) =
                 find_slot_for(m, &app.bundle_id, &p.title, !in_running_app)
             {
@@ -1215,7 +1234,7 @@ fn window_destroyed(m: &mut Model, wid: WindowId, fx: &mut Vec<Effect>) {
     if was_focused && m.is_visible(&ws) {
         // Keep focus inside the workspace instead of letting macOS pick a
         // window that may be parked on another one.
-        m.suppress_follow_until = m.now_ms + FOLLOW_SUPPRESS_MS;
+        m.suppress_follow_until = m.suppress_follow_until.max(m.now_ms + FOLLOW_SUPPRESS_MS);
         if let Some(next) = first_window(m, &ws) {
             focus_fx(m, next, fx);
         }
@@ -1261,8 +1280,11 @@ fn frame_changed(m: &mut Model, wid: WindowId, frame: Rect, fx: &mut Vec<Effect>
         }
         return;
     }
+    // While the displays settle, macOS (not the user) is moving windows
+    // between displays: a float goes back where it was, like a tile.
+    let settling = m.now_ms < m.display_settle_until;
     match (mode, visible) {
-        (WindowMode::Floating, true) => {
+        (WindowMode::Floating, true) if !settling => {
             m.windows.get_mut(&wid).unwrap().float_frame = Some(frame);
             m.last_sent.remove(&wid);
             m.desired.insert(wid, frame);
@@ -1447,7 +1469,7 @@ fn show_workspace(m: &mut Model, ws: &str, fx: &mut Vec<Effect>, focus: bool) {
     }
     m.remembered_visible.insert(d.clone(), ws.into());
     m.focus_display = Some(d);
-    m.suppress_follow_until = m.now_ms + FOLLOW_SUPPRESS_MS;
+    m.suppress_follow_until = m.suppress_follow_until.max(m.now_ms + FOLLOW_SUPPRESS_MS);
     m.layout_dirty = true;
     let mut floats = m.ws(ws).unwrap().floating.clone();
     if let Some(z) = m.ws(ws).unwrap().fullscreen {
@@ -1885,7 +1907,7 @@ fn cmd_undo(m: &mut Model, fx: &mut Vec<Effect>) -> Reply {
                 focus_fx(m, w, fx);
             }
         }
-        m.suppress_follow_until = m.now_ms + FOLLOW_SUPPRESS_MS;
+        m.suppress_follow_until = m.suppress_follow_until.max(m.now_ms + FOLLOW_SUPPRESS_MS);
         fx.push(Effect::PersistState);
         fx.push(Effect::Snapshot);
         return Reply::ok();
@@ -2178,7 +2200,7 @@ fn cmd_move_to_workspace(m: &mut Model, name: &str, fx: &mut Vec<Effect>) -> Rep
     }
     m.windows.get_mut(&wid).unwrap().workspace = target.clone();
     m.ws_mut(&target).unwrap().focused = Some(wid);
-    m.suppress_follow_until = m.now_ms + FOLLOW_SUPPRESS_MS;
+    m.suppress_follow_until = m.suppress_follow_until.max(m.now_ms + FOLLOW_SUPPRESS_MS);
     match first_window(m, &src) {
         Some(n) => focus_fx(m, n, fx),
         None => m.focus_window = None,
@@ -2315,7 +2337,7 @@ fn cmd_move_ws_to_display(m: &mut Model, which: Cycle, fx: &mut Vec<Effect>) -> 
     m.visible.insert(src.clone(), replacement.clone());
     m.remembered_visible.insert(src, replacement);
     m.focus_display = Some(target);
-    m.suppress_follow_until = m.now_ms + FOLLOW_SUPPRESS_MS;
+    m.suppress_follow_until = m.suppress_follow_until.max(m.now_ms + FOLLOW_SUPPRESS_MS);
     m.layout_dirty = true;
     fx.push(Effect::PersistState);
     fx.push(Effect::Snapshot);
@@ -2364,7 +2386,7 @@ fn cmd_swap_workspaces(m: &mut Model, fx: &mut Vec<Effect>) -> Reply {
     }
     // Focus follows the focused windows to their new display.
     m.focus_display = Some(d2);
-    m.suppress_follow_until = m.now_ms + FOLLOW_SUPPRESS_MS;
+    m.suppress_follow_until = m.suppress_follow_until.max(m.now_ms + FOLLOW_SUPPRESS_MS);
     m.layout_dirty = true;
     fx.push(Effect::PersistState);
     fx.push(Effect::Snapshot);
@@ -2826,10 +2848,18 @@ pub fn apply_profile(m: &mut Model, p: &Profile, fx: &mut Vec<Effect>) -> Reply 
                 .windows
                 .values()
                 .filter(|w| !taken.contains(&w.id) && w.bundle_id == slot.bundle_id && !w.minimized)
-                .filter(|w| w.role == crate::rules::WindowRole::Standard)
+                .filter(|w| crate::rules::slot_role_ok(w.role, w.resizable))
                 .filter(|w| !same_ws || orphan_ws.get(&w.id) == Some(ws) || w.workspace == *ws)
                 .filter(|w| !use_title || title_matches(slot, &w.title))
-                .min_by_key(|w| (w.ordinal, w.seq))
+                // Standard windows first; a dialog-like one only when the
+                // app has nothing better.
+                .min_by_key(|w| {
+                    (
+                        w.role != crate::rules::WindowRole::Standard,
+                        w.ordinal,
+                        w.seq,
+                    )
+                })
                 .map(|w| w.id);
             if let Some(c) = cand {
                 taken.insert(c);
@@ -3219,7 +3249,7 @@ fn drop_window(m: &mut Model, wid: WindowId, target: &DropTarget, fx: &mut Vec<E
     }
     m.ghosts.remove(&wid);
     m.drags.remove(&wid);
-    m.suppress_follow_until = m.now_ms + FOLLOW_SUPPRESS_MS;
+    m.suppress_follow_until = m.suppress_follow_until.max(m.now_ms + FOLLOW_SUPPRESS_MS);
     focus_fx(m, wid, fx);
     refresh_record(m, wid);
     m.layout_dirty = true;
@@ -3392,7 +3422,7 @@ fn show_scratch(m: &mut Model, name: &str, wid: WindowId, recenter: bool, fx: &m
         fx.push(Effect::Focus { pid: w.pid, wid });
     }
     set_focus(m, wid, fx);
-    m.suppress_follow_until = m.now_ms + FOLLOW_SUPPRESS_MS;
+    m.suppress_follow_until = m.suppress_follow_until.max(m.now_ms + FOLLOW_SUPPRESS_MS);
     refresh_record(m, wid);
     m.layout_dirty = true;
     fx.push(Effect::PersistState);
@@ -3419,7 +3449,7 @@ fn hide_scratch(m: &mut Model, wid: WindowId, fx: &mut Vec<Effect>) {
         }
     }
     if m.focus_window == Some(wid) {
-        m.suppress_follow_until = m.now_ms + FOLLOW_SUPPRESS_MS;
+        m.suppress_follow_until = m.suppress_follow_until.max(m.now_ms + FOLLOW_SUPPRESS_MS);
         match previous_window(m, &w.workspace, wid) {
             Some(p) => focus_fx(m, p, fx),
             None => {
@@ -3504,7 +3534,7 @@ fn cmd_summon(m: &mut Model, app: &str, fx: &mut Vec<Effect>) -> Reply {
         fx.push(Effect::Focus { pid: w.pid, wid });
     }
     set_focus(m, wid, fx);
-    m.suppress_follow_until = m.now_ms + FOLLOW_SUPPRESS_MS;
+    m.suppress_follow_until = m.suppress_follow_until.max(m.now_ms + FOLLOW_SUPPRESS_MS);
     m.layout_dirty = true;
     fx.push(Effect::PersistState);
     fx.push(Effect::Snapshot);
