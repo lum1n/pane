@@ -528,6 +528,74 @@ fn profiles_follow_the_displays() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Unplugging and replugging a display re-applies the desk's profile even
+/// when it is still the active one, so windows that drifted go back.
+#[test]
+fn reconnect_reapplies_the_active_profile() {
+    let dir = temp_dir("reapply");
+    let paths = Paths::new(&dir);
+    std::fs::create_dir_all(paths.profiles()).unwrap();
+    let saved = |display: &str, ws: &str| {
+        format!(
+            "name = \"duo\"\n[when]\ndisplays = [\"uuid:C\", \"uuid:D\"]\n\
+             [[display]]\ndisplay = \"{display}\"\nworkspace = \"{ws}\"\nvisible = true\n\
+             [display.tree]\ntype = \"container\"\n\
+             [[display.tree.children]]\ntype = \"slot\"\nbundle_id = \"com.example.app\"\ntitle = \"^w1$\"\n"
+        )
+    };
+    std::fs::write(paths.profile("duo"), saved("uuid:D", "1")).unwrap();
+
+    let fake = Fake::new(Arc::default());
+    fake.desk.lock().unwrap().push(screen("D", 1000.0, false));
+    let desk = fake.desk.clone();
+    let mut opts = Options::new(paths.clone());
+    opts.hotkeys = false;
+    opts.control_socket = false;
+    opts.app_poll = Duration::from_millis(50);
+    opts.auto_profile_settle = Duration::from_millis(700);
+    let h = runtime::start(Arc::new(fake), opts).unwrap();
+    let ws_of_w1 = |h: &runtime::Handle| -> Option<String> {
+        let Reply::Ok { data } = h.command(
+            Command::Query {
+                what: QueryKind::Windows,
+            },
+            Duration::from_secs(2),
+        ) else {
+            return None;
+        };
+        data.as_array()?
+            .iter()
+            .find(|w| w["title"] == "w1")
+            .and_then(|w| w["workspace"].as_str().map(str::to_string))
+    };
+    wait_until(|| ws_of_w1(&h).as_deref() == Some("D/1"));
+
+    // The desk drifts while "duo" stays the active profile (here: the
+    // same-named profile with w1 on C, applied by hand).
+    let drifted = pane_core::profile::Profile::from_toml(&saved("uuid:C", "2")).unwrap();
+    let r = h.command(
+        Command::ProfileApply {
+            name: None,
+            profile: Some(drifted),
+        },
+        Duration::from_secs(2),
+    );
+    assert!(matches!(r, Reply::Ok { .. }), "{r:?}");
+    assert_eq!(ws_of_w1(&h).as_deref(), Some("C/2"));
+
+    // D goes away long enough to settle (no profile is meant for C alone)...
+    desk.lock().unwrap().pop();
+    h.screens_changed();
+    std::thread::sleep(Duration::from_millis(1500));
+    // ...and comes back: "duo" is applied again from its file.
+    desk.lock().unwrap().push(screen("D", 1000.0, false));
+    h.screens_changed();
+    wait_until(|| ws_of_w1(&h).as_deref() == Some("D/1"));
+
+    assert!(h.shutdown(Duration::from_secs(3)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn subscribe_streams_events() {
     let dir = temp_dir("subscribe");
@@ -783,7 +851,7 @@ fn hotkeys_retry_until_the_tap_starts() {
         fn emergency_restore(&self) -> usize {
             0
         }
-        fn sweep_all(&self, _k: &[(WindowId, Rect)]) -> usize {
+        fn sweep_all(&self, _d: &[(Rect, Rect)], _k: &[(WindowId, Rect)]) -> usize {
             0
         }
         fn start_hotkeys(

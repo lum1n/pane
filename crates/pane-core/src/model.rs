@@ -125,6 +125,10 @@ pub const PENDING_SLOT_MS: u64 = 30_000;
 pub const GHOST_TTL_MS: u64 = 10 * 60 * 1000;
 pub const RESYNC_DELAY_MS: u64 = 1000;
 pub const FOLLOW_SUPPRESS_MS: u64 = 1000;
+/// After a display change, macOS spends a few seconds moving windows
+/// between displays and activating apps. For this long such moves and
+/// activations are not taken as the user's doing.
+pub const DISPLAY_SETTLE_MS: u64 = 3000;
 /// How often the watchdog checks that shown windows are on screen.
 pub const WATCHDOG_MS: u64 = 2000;
 pub const MAX_RECORDS_PER_APP: usize = 40;
@@ -202,6 +206,8 @@ pub struct Model {
     pub layout_dirty: bool,
     pub resync_at: Option<u64>,
     pub suppress_follow_until: u64,
+    /// Until then the displays are still settling (see [`DISPLAY_SETTLE_MS`]).
+    pub display_settle_until: u64,
     pub next_watchdog_ms: u64,
     pub shutting_down: bool,
     pub initial_scan_done: bool,
@@ -257,6 +263,7 @@ impl Model {
             layout_dirty: true,
             resync_at: None,
             suppress_follow_until: 0,
+            display_settle_until: 0,
             next_watchdog_ms: 0,
             shutting_down: false,
             initial_scan_done: false,
