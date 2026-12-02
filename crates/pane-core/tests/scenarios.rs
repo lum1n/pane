@@ -442,17 +442,104 @@ fn retiling_by_hand_forgets_the_learned_min_size() {
 }
 
 #[test]
-fn too_many_min_sizes_float_newest() {
+fn too_many_min_sizes_stay_tiled_on_their_display() {
     let mut s = Sim::new();
     s.launch(100, "a");
     for i in 1..=3 {
         s.min.insert(WindowId(i), Size::new(800.0, 400.0));
         s.window(100, i, &format!("w{i}"), CENTER);
     }
-    s.tick(600);
-    assert_eq!(s.m.windows[&WindowId(3)].mode, WindowMode::Floating);
-    assert_eq!(s.m.windows[&WindowId(1)].mode, WindowMode::Tiled);
-    assert!(s.notices.iter().any(|n| n.contains("Not enough room")));
+    for _ in 0..40 {
+        s.tick(3000);
+    }
+    let area = s.m.displays.iter().find(|d| d.id == "C").unwrap();
+    for i in 1..=3 {
+        assert_eq!(s.m.windows[&WindowId(i)].mode, WindowMode::Tiled);
+        assert!(s.frame(i).max_x() <= area.visible_frame.max_x() + 1.0);
+    }
+    assert!(s.notices.is_empty(), "{:?}", s.notices);
+    let sets = s.sets;
+    for _ in 0..40 {
+        s.tick(3000);
+    }
+    assert_eq!(s.sets, sets, "settled");
+}
+
+/// IntelliJ: the first window ignores its resize while the app loads the
+/// second project.
+fn busy_for(ms: u64) -> Sim {
+    let mut s = Sim::new();
+    s.launch(100, "com.jetbrains.intellij");
+    s.window(100, 1, "old", CENTER);
+    s.tick(2000);
+    s.stuck.push(WindowId(1));
+    s.window(100, 2, "new", CENTER);
+    for _ in 0..ms / 100 {
+        s.tick(100);
+        assert_eq!(s.m.windows[&WindowId(1)].mode, WindowMode::Tiled);
+        assert_eq!(s.m.windows[&WindowId(2)].mode, WindowMode::Tiled);
+    }
+    s.stuck.clear();
+    s
+}
+
+#[test]
+fn window_with_a_real_minimum_recovers_from_a_later_stall() {
+    let mut s = Sim::new();
+    s.launch(100, "a");
+    s.min.insert(WindowId(1), Size::new(1200.0, 400.0));
+    // Opens at exactly its minimum, so it looks unmoved.
+    s.window(100, 1, "one", Rect::new(6.0, 36.0, 1200.0, 1038.0));
+    s.window(100, 2, "two", CENTER);
+    for _ in 0..1500 {
+        s.tick(100);
+    }
+    s.ev(Event::WindowDestroyed {
+        pid: 100,
+        wid: WindowId(2),
+    });
+    s.tick(2000);
+    s.stuck.push(WindowId(1));
+    s.window(100, 3, "three", CENTER);
+    for _ in 0..80 {
+        s.tick(100);
+    }
+    s.stuck.clear();
+    for _ in 0..1500 {
+        s.tick(100);
+    }
+    assert!((s.frame(1).w - 1200.0).abs() <= 2.0, "{:?}", s.frame(1));
+    assert!(s.frame(3).x >= s.frame(1).max_x(), "{:?}", s.frame(3));
+}
+
+#[test]
+fn busy_app_does_not_teach_a_minimum() {
+    let mut s = busy_for(3000);
+    assert_eq!(s.m.windows[&WindowId(1)].min_size, None);
+    for _ in 0..30 {
+        s.tick(100);
+    }
+    assert!((s.frame(1).w - 951.0).abs() <= 2.0, "{:?}", s.frame(1));
+    assert!(s.frame(2).x >= s.frame(1).max_x());
+    assert!(s.notices.is_empty(), "{:?}", s.notices);
+}
+
+#[test]
+fn long_busy_app_recovers_its_tile_by_itself() {
+    for ms in [8_000, 25_000, 60_000] {
+        let mut s = busy_for(ms);
+        for _ in 0..1000 {
+            s.tick(100);
+        }
+        assert!(
+            (s.frame(1).w - 951.0).abs() <= 2.0,
+            "{ms}: {:?}",
+            s.frame(1)
+        );
+        assert!(s.frame(2).x >= s.frame(1).max_x(), "{ms}: {:?}", s.frame(2));
+        assert_eq!(s.m.windows[&WindowId(1)].min_size, None);
+        assert!(s.notices.is_empty(), "{:?}", s.notices);
+    }
 }
 
 #[test]
@@ -478,7 +565,7 @@ fn frozen_app_is_marked_and_others_keep_tiling() {
 }
 
 #[test]
-fn stubborn_window_floats_after_backoff() {
+fn stubborn_window_stays_tiled_and_recovers() {
     let mut s = Sim::new();
     s.tick(2000); // past the post-display-change resync pass
     s.launch(100, "a");
@@ -486,18 +573,24 @@ fn stubborn_window_floats_after_backoff() {
     s.stuck.push(WindowId(2));
     s.window(100, 2, "two", Rect::new(5.0, 5.0, 300.0, 300.0));
     let sets = s.sets_for[&WindowId(2)];
-    for _ in 0..10 {
-        s.tick(3000);
+    for _ in 0..60 {
+        s.tick(100);
     }
     assert!(s.m.windows[&WindowId(2)].stubborn);
-    assert_eq!(s.m.windows[&WindowId(2)].mode, WindowMode::Floating);
+    assert_eq!(s.m.windows[&WindowId(2)].mode, WindowMode::Tiled);
     assert_eq!(
         s.sets_for[&WindowId(2)] - sets,
         5,
         "one retry per backoff step"
     );
-    assert_eq!(s.frame(1).w, 1908.0);
-    assert!(s.notices.iter().any(|n| n.contains("refuses")));
+    s.stuck.clear();
+    for _ in 0..150 {
+        s.tick(100);
+    }
+    assert!(!s.m.windows[&WindowId(2)].stubborn);
+    assert!(s.frame(2).x >= s.frame(1).max_x(), "{:?}", s.frame(2));
+    let refused = s.notices.iter().filter(|n| n.contains("refuses")).count();
+    assert_eq!(refused, 1);
 }
 
 #[test]

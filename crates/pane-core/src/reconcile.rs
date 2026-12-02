@@ -4,13 +4,13 @@ use crate::display::{park_rect, Display};
 use crate::effect::Effect;
 use crate::geometry::{Rect, Size};
 use crate::layout::{self, LayoutInput};
-use crate::model::{Model, SentFrame, WindowMode, MIN_SIZE_CONFIRM_MS, RETRY_BACKOFF_MS};
+use crate::model::{
+    Model, SentFrame, WindowMode, MIN_SIZE_CONFIRM_MS, RECHECK_MS, RETRY_BACKOFF_MS,
+};
 use crate::proto::UiRequest;
 use crate::state::ParkedEntry;
 use crate::tree::{Leaf, NodeId, Tree};
 use crate::WindowId;
-
-const MAX_OVERFLOW_PASSES: usize = 8;
 
 /// Lay out the workspace tree at `root` (in `tree`, which may be a scratch
 /// copy of `m.tree`) on `display`, with that display's gaps. `also_present`
@@ -40,86 +40,78 @@ pub fn layout_root(
     )
 }
 
-/// Recompute `m.desired` for every window. Floats the newest window of any
-/// container whose minimum sizes cannot fit; returns notices about that.
-pub fn refresh_desired(m: &mut Model) -> Vec<Effect> {
-    let mut fx = Vec::new();
+/// Recompute `m.desired` for every window. Windows whose minimum sizes cannot
+/// fit stay tiled (by weight, overlapping): Pane never floats a tile by itself.
+pub fn refresh_desired(m: &mut Model) {
     m.layout_dirty = false;
     repair(m);
-    for _ in 0..MAX_OVERFLOW_PASSES {
-        let mut desired = std::collections::BTreeMap::new();
-        let mut slot_frames = Vec::new();
-        let mut overflow: Vec<WindowId> = Vec::new();
-        for d in &m.displays {
-            let Some(ws) = m.visible.get(&d.id).and_then(|w| m.ws(w)) else {
-                continue;
-            };
-            let out = layout_root(m, &m.tree, ws.root, d, None);
-            for (node, rect) in out.frames {
-                match m.tree.leaf(node) {
-                    Some(Leaf::Window(w)) => {
-                        desired.insert(*w, rect);
-                    }
-                    Some(Leaf::Slot(s)) => slot_frames.push((ws.id.clone(), s.clone(), rect)),
-                    None => {}
+    let mut desired = std::collections::BTreeMap::new();
+    let mut slot_frames = Vec::new();
+    for d in &m.displays {
+        let Some(ws) = m.visible.get(&d.id).and_then(|w| m.ws(w)) else {
+            continue;
+        };
+        let out = layout_root(m, &m.tree, ws.root, d, None);
+        for (node, rect) in out.frames {
+            match m.tree.leaf(node) {
+                Some(Leaf::Window(w)) => {
+                    desired.insert(*w, keep_on_display(m, *w, rect, &d.visible_frame));
                 }
+                Some(Leaf::Slot(s)) => slot_frames.push((ws.id.clone(), s.clone(), rect)),
+                None => {}
             }
-            // A zoomed tile fills the display's visible frame (no gaps).
-            if let Some(z) = ws.fullscreen.filter(|z| {
-                m.windows
-                    .get(z)
-                    .is_some_and(|w| w.mode == WindowMode::Tiled && !w.minimized)
-            }) {
-                desired.insert(z, d.visible_frame);
-            }
-            overflow.extend(
-                out.overflow
-                    .iter()
-                    .filter_map(|n| m.tree.leaf(*n).and_then(|l| l.window())),
-            );
         }
-        if let Some(newest) = overflow
-            .iter()
-            .filter_map(|w| m.windows.get(w))
-            .max_by_key(|w| w.seq)
-            .map(|w| w.id)
-        {
-            float_window(m, newest);
-            let name = m.windows[&newest].title.clone();
-            fx.push(Effect::UiRequest(UiRequest::info(format!(
-                "Not enough room to tile \"{name}\"; floating it"
-            ))));
+        // A zoomed tile fills the display's visible frame (no gaps).
+        if let Some(z) = ws.fullscreen.filter(|z| {
+            m.windows
+                .get(z)
+                .is_some_and(|w| w.mode == WindowMode::Tiled && !w.minimized)
+        }) {
+            desired.insert(z, d.visible_frame);
+        }
+    }
+    // Floating windows keep their frame; hidden workspaces get parked.
+    for w in m.windows.values() {
+        if w.minimized {
             continue;
         }
-        // Floating windows keep their frame; hidden workspaces get parked.
-        for w in m.windows.values() {
-            if w.minimized {
-                continue;
+        let Some(ws) = m.ws(&w.workspace) else {
+            continue;
+        };
+        let Some(disp) = m.display(&ws.display) else {
+            continue;
+        };
+        let visible = m.window_shown(w);
+        if visible {
+            if w.mode == WindowMode::Floating {
+                desired.insert(w.id, w.float_frame.unwrap_or(w.actual));
             }
-            let Some(ws) = m.ws(&w.workspace) else {
-                continue;
-            };
-            let Some(disp) = m.display(&ws.display) else {
-                continue;
-            };
-            let visible = m.window_shown(w);
-            if visible {
-                if w.mode == WindowMode::Floating {
-                    desired.insert(w.id, w.float_frame.unwrap_or(w.actual));
-                }
-            } else if m.shutting_down {
-                let r = restore_rect(m, w.id).fit_into(&disp.visible_frame);
-                desired.insert(w.id, r);
-            } else {
-                let size = park_size(m, w.id);
-                desired.insert(w.id, park_rect(disp, size, &m.displays));
-            }
+        } else if m.shutting_down {
+            let r = restore_rect(m, w.id).fit_into(&disp.visible_frame);
+            desired.insert(w.id, r);
+        } else {
+            let size = park_size(m, w.id);
+            desired.insert(w.id, park_rect(disp, size, &m.displays));
         }
-        m.desired = desired;
-        m.slot_frames = slot_frames;
-        return fx;
     }
-    fx
+    m.desired = desired;
+    m.slot_frames = slot_frames;
+}
+
+/// A tile too small for its window's minimum size is moved in from the right
+/// and bottom edges, so the window does not spill onto another display.
+fn keep_on_display(m: &Model, wid: WindowId, r: Rect, area: &Rect) -> Rect {
+    let Some(min) = m.windows.get(&wid).and_then(|w| w.min_size) else {
+        return r;
+    };
+    let mut out = r;
+    if min.w > r.w {
+        out.x = r.x.min(area.max_x() - min.w).max(area.x.min(r.x));
+    }
+    if min.h > r.h {
+        out.y = r.y.min(area.max_y() - min.h).max(area.y.min(r.y));
+    }
+    out
 }
 
 /// Enforce the model's invariants, whatever sequence of events led here:
@@ -216,41 +208,6 @@ pub fn mostly_hidden(m: &Model, r: &Rect) -> bool {
     })
 }
 
-fn float_window(m: &mut Model, wid: WindowId) {
-    let Some(w) = m.windows.get(&wid).cloned() else {
-        return;
-    };
-    if let Some(n) = m.window_node(wid) {
-        m.tree.remove(n);
-    }
-    let area = m
-        .ws(&w.workspace)
-        .and_then(|ws| m.display(&ws.display))
-        .map(|d| d.visible_frame);
-    let size = w.min_size.unwrap_or(w.actual.size());
-    let frame = match area {
-        Some(a) => Rect::new(
-            a.center().x - size.w / 2.0,
-            a.center().y - size.h / 2.0,
-            size.w,
-            size.h,
-        )
-        .fit_into(&a),
-        None => w.actual,
-    };
-    if let Some(ws) = m.ws_mut(&w.workspace) {
-        ws.floating.push(wid);
-    }
-    let wm = m.windows.get_mut(&wid).unwrap();
-    wm.mode = WindowMode::Floating;
-    wm.float_frame = Some(frame);
-    if wm.stubborn {
-        wm.reason = "refused to take its tile".into();
-    } else {
-        wm.reason = "not enough room for its minimum size".into();
-    }
-}
-
 /// Size to keep while parked: the last on-screen size.
 fn park_size(m: &Model, wid: WindowId) -> Size {
     if let Some(p) = m.parked.get(&wid) {
@@ -280,7 +237,7 @@ fn restore_rect(m: &Model, wid: WindowId) -> Rect {
 pub fn reconcile(m: &mut Model) -> Vec<Effect> {
     let mut fx = Vec::new();
     if m.layout_dirty {
-        fx.extend(refresh_desired(m));
+        refresh_desired(m);
     }
     let now = m.now_ms;
 
@@ -333,9 +290,11 @@ pub fn reconcile(m: &mut Model) -> Vec<Effect> {
             continue;
         }
         let target_parked = m.parked.contains_key(&wid) && !m.shutting_down;
-        // A stubborn window refuses its tile, but it must still be hidden
-        // and shown with its workspace.
+        // A stubborn float refuses its frame, but it must still be hidden
+        // and shown with its workspace. A stubborn tile gets every new tile
+        // frame: it may accept that one.
         if w.stubborn
+            && w.mode == WindowMode::Floating
             && m.last_sent
                 .get(&wid)
                 .is_some_and(|s| s.parked == target_parked)
@@ -370,6 +329,7 @@ pub fn reconcile(m: &mut Model) -> Vec<Effect> {
                             parked: m.parked.contains_key(&wid),
                             oversize: None,
                             burst: false,
+                            before: rect.size(),
                         },
                     );
                     false
@@ -384,9 +344,9 @@ pub fn reconcile(m: &mut Model) -> Vec<Effect> {
             continue;
         }
         let gen = m.next_gen();
-        let (attempts, oversize) = match m.last_sent.get(&wid) {
-            Some(s) if s.rect.approx_eq(&rect, 0.5) => (s.attempts, s.oversize),
-            _ => (0, None),
+        let (attempts, oversize, before) = match m.last_sent.get(&wid) {
+            Some(s) if s.rect.approx_eq(&rect, 0.5) => (s.attempts, s.oversize, s.before),
+            _ => (0, None, m.windows[&wid].actual.size()),
         };
         let was_parked = m.last_sent.get(&wid).map(|s| s.parked);
         // Replacing a different frame the app has not answered yet.
@@ -415,6 +375,7 @@ pub fn reconcile(m: &mut Model) -> Vec<Effect> {
                 parked: target_parked,
                 oversize,
                 burst,
+                before,
             },
         );
         if let Some(a) = m.apps.get_mut(&pid) {
@@ -477,6 +438,9 @@ pub fn on_frame_applied(
         let e = m.last_sent.get_mut(&wid).unwrap();
         e.settled = true;
         e.next_retry_ms = None;
+        if !parked {
+            took_frame(m, wid, &a);
+        }
         return;
     }
     // Larger than asked: the app may have a minimum size, or it applies the
@@ -490,7 +454,15 @@ pub fn on_frame_applied(
     let confirmed = s
         .oversize
         .is_some_and(|o| (a.w - o.w).abs() <= 2.0 && (a.h - o.h).abs() <= 2.0);
-    if too_big && confirmed {
+    // Its whole size is still what it was before we asked: the app has not
+    // reacted, perhaps only because it is busy (IntelliJ opening a second
+    // project). Use up the retries before believing it, unless this is
+    // already a recheck of such a window.
+    let unmoved = (a.w - s.before.w).abs() <= 2.0 && (a.h - s.before.h).abs() <= 2.0;
+    // (A recheck starts by forgetting the minimum.)
+    let rechecked = m.rechecks.contains_key(&wid) && m.windows[&wid].min_size.is_none();
+    let exhausted = s.attempts as usize >= RETRY_BACKOFF_MS.len();
+    if too_big && confirmed && (!unmoved || rechecked || exhausted) {
         let w = m.windows.get_mut(&wid).unwrap();
         let prev = w.min_size.unwrap_or(Size::ZERO);
         let learned = Size::new(
@@ -498,10 +470,18 @@ pub fn on_frame_applied(
             if a.h > d.h + 2.0 { a.h } else { 0.0 },
         );
         w.min_size = Some(prev.max(learned));
+        tracing::info!(%wid, title = %w.title, min = ?w.min_size, target = ?d, unmoved, "learned a minimum size");
         let e = m.last_sent.get_mut(&wid).unwrap();
         e.settled = true;
         e.next_retry_ms = None;
         m.layout_dirty = true;
+        if unmoved {
+            // Larger than a minimum already rechecked: a new doubt.
+            if prev != Size::ZERO && (learned.w > prev.w + 2.0 || learned.h > prev.h + 2.0) {
+                m.rechecks.remove(&wid);
+            }
+            schedule_recheck(m, wid);
+        }
         return;
     }
     // Bringing a window back from hiding: some apps apply moves late, so the
@@ -535,20 +515,24 @@ pub fn on_frame_applied(
         return;
     }
     if attempts as usize > RETRY_BACKOFF_MS.len() {
-        tracing::warn!(%wid, title = %w.title, ?a, target = ?d, "window refuses its frame; floating it");
-        w.stubborn = true;
+        tracing::warn!(%wid, title = %w.title, ?a, target = ?d, "window refuses its frame");
+        let was_stubborn = std::mem::replace(&mut w.stubborn, true);
         let title = w.title.clone();
+        if w.mode == WindowMode::Tiled {
+            w.reason = "tiled, but refuses its tile's frame".into();
+        }
         let tiled = w.mode == WindowMode::Tiled;
         let e = m.last_sent.get_mut(&wid).unwrap();
         e.settled = true;
         e.next_retry_ms = None;
         if tiled {
-            float_window(m, wid);
-            m.layout_dirty = true;
+            schedule_recheck(m, wid);
         }
-        fx.push(Effect::UiRequest(UiRequest::warn(format!(
-            "\"{title}\" refuses to move; leaving it floating"
-        ))));
+        if !was_stubborn {
+            fx.push(Effect::UiRequest(UiRequest::warn(format!(
+                "\"{title}\" refuses to take its frame"
+            ))));
+        }
         return;
     }
     let e = m.last_sent.get_mut(&wid).unwrap();
@@ -559,4 +543,77 @@ pub fn on_frame_applied(
         wait = wait.max(MIN_SIZE_CONFIRM_MS);
     }
     e.next_retry_ms = Some(m.now_ms + wait);
+}
+
+/// The window accepted its frame `a`: anything believed about it that says
+/// otherwise was wrong.
+pub fn took_frame(m: &mut Model, wid: WindowId, a: &Rect) {
+    let Some(w) = m.windows.get_mut(&wid) else {
+        return;
+    };
+    if w.stubborn && w.mode == WindowMode::Tiled {
+        w.reason = "standard window".into();
+        w.stubborn = false;
+    }
+    if let Some(min) = w.min_size.as_mut() {
+        if a.w < min.w - 2.0 || a.h < min.h - 2.0 {
+            *min = Size::new(min.w.min(a.w), min.h.min(a.h));
+            m.layout_dirty = true;
+        }
+    }
+    let w = &m.windows[&wid];
+    if w.min_size.is_none() {
+        m.rechecks.remove(&wid);
+    }
+}
+
+fn schedule_recheck(m: &mut Model, wid: WindowId) {
+    let n = m.rechecks.get(&wid).map_or(0, |r| r.1);
+    match RECHECK_MS.get(n) {
+        Some(wait) => {
+            m.rechecks.insert(wid, (m.now_ms + wait, n + 1));
+        }
+        None => {
+            // Asked often enough: keep the entry, but never due again.
+            m.rechecks.insert(wid, (u64::MAX, n));
+        }
+    }
+}
+
+/// Ask windows that did not react to their frame again, as if for the first
+/// time.
+pub fn run_rechecks(m: &mut Model) {
+    let now = m.now_ms;
+    m.rechecks.retain(|w, _| m.windows.contains_key(w));
+    let due: Vec<WindowId> = m
+        .rechecks
+        .iter()
+        .filter(|(w, r)| r.0 <= now && !m.drags.contains_key(w))
+        .map(|(w, _)| *w)
+        .collect();
+    for wid in due {
+        m.rechecks.get_mut(&wid).unwrap().0 = u64::MAX;
+        let w = m.windows.get_mut(&wid).unwrap();
+        w.min_size = None;
+        m.last_sent.remove(&wid);
+        m.layout_dirty = true;
+    }
+}
+
+/// Learn every minimum size in this workspace again: the user asked for a
+/// tile, and a wrong minimum on its neighbours squeezes it just as much.
+pub fn forget_minimums(m: &mut Model, ws: &str) {
+    let wids: Vec<WindowId> = m
+        .windows
+        .values()
+        .filter(|w| w.workspace == ws)
+        .map(|w| w.id)
+        .collect();
+    for wid in wids {
+        let w = m.windows.get_mut(&wid).unwrap();
+        if w.min_size.take().is_some() {
+            m.last_sent.remove(&wid);
+        }
+        m.rechecks.remove(&wid);
+    }
 }
