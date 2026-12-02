@@ -86,6 +86,10 @@ pub struct SentFrame {
     /// that earlier frame, so a too-large read-back of this one can be a
     /// stale in-between size: it does not start a min-size confirmation.
     pub burst: bool,
+    /// The window's size before the first send of `rect`. A read-back of
+    /// exactly this size means the app has not acted on the resize at all,
+    /// which a busy app does too: weak evidence of a minimum size.
+    pub before: Size,
 }
 
 /// A window being moved by holding the modifier and pointing.
@@ -120,6 +124,8 @@ pub struct PendingLaunch {
 pub const RETRY_BACKOFF_MS: [u64; 5] = [50, 150, 400, 1000, 2500];
 /// Shortest wait before a too-large read-back is checked again.
 pub const MIN_SIZE_CONFIRM_MS: u64 = 500;
+/// When to ask again after a window did not react to its frame at all.
+pub const RECHECK_MS: [u64; 3] = [10_000, 30_000, 60_000];
 pub const UNRESPONSIVE_AFTER_MS: u64 = 2000;
 pub const PENDING_SLOT_MS: u64 = 30_000;
 pub const GHOST_TTL_MS: u64 = 10 * 60 * 1000;
@@ -162,6 +168,9 @@ pub struct Model {
     /// When each window last had focus (ms), for the palette's ordering.
     pub focus_seen: BTreeMap<WindowId, u64>,
     pub last_sent: BTreeMap<WindowId, SentFrame>,
+    /// Windows whose refusal may just be a busy app: when to ask again, and
+    /// how many times that has been done (an index into `RECHECK_MS`).
+    pub rechecks: BTreeMap<WindowId, (u64, usize)>,
     /// Tiled windows the user is resizing by dragging an edge: the latest
     /// frame seen and when to commit it as new tile weights.
     pub drags: BTreeMap<WindowId, (Rect, u64)>,
@@ -238,6 +247,7 @@ impl Model {
             os_focus: None,
             focus_seen: BTreeMap::new(),
             last_sent: BTreeMap::new(),
+            rechecks: BTreeMap::new(),
             drags: BTreeMap::new(),
             gesture: None,
             pointer: None,
@@ -642,6 +652,12 @@ impl Model {
         t.extend(self.pending_launches.iter().map(|p| p.deadline_ms));
         t.extend(self.drags.values().map(|d| d.1));
         t.extend(self.resync_at);
+        t.extend(
+            self.rechecks
+                .values()
+                .map(|r| r.0)
+                .filter(|t| *t < u64::MAX),
+        );
         t.extend(self.hover.map(|h| h.1));
         if self.gesture.as_ref().is_some_and(|g| g.plain) {
             t.extend(self.pointer.map(|p| p.1 + crate::reducer::DRAG_LOST_MS));

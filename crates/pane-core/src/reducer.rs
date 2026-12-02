@@ -81,7 +81,7 @@ pub fn reduce(m: &mut Model, ev: Event, now_ms: u64) -> Vec<Effect> {
 fn warp_to_focus(m: &mut Model, fx: &mut Vec<Effect>) {
     // Frames of a workspace just shown are only known after a layout pass.
     if m.layout_dirty {
-        fx.extend(reconcile::refresh_desired(m));
+        reconcile::refresh_desired(m);
     }
     let rect = match m.focus_window.and_then(|w| m.windows.get(&w)) {
         Some(w) => m
@@ -1249,7 +1249,17 @@ fn frame_changed(m: &mut Model, wid: WindowId, frame: Rect, fx: &mut Vec<Effect>
         return;
     };
     w.actual = frame;
-    if w.minimized || w.stubborn {
+    if w.minimized {
+        return;
+    }
+    if w.stubborn {
+        // It took its tile after all, late.
+        if m.last_sent
+            .get(&wid)
+            .is_some_and(|s| !s.parked && s.rect.approx_eq(&frame, 2.0))
+        {
+            reconcile::took_frame(m, wid, &frame);
+        }
         return;
     }
     // Seen smaller than its learned minimum: that minimum was wrong (an
@@ -1645,6 +1655,7 @@ fn tick(m: &mut Model, fx: &mut Vec<Effect>) {
             m.layout_dirty = true;
         }
     }
+    reconcile::run_rechecks(m);
     // Unresponsive apps.
     for app in m.apps.values_mut() {
         if !app.unresponsive
@@ -1747,7 +1758,7 @@ fn command(m: &mut Model, cmd: Command, fx: &mut Vec<Effect>) -> Reply {
         }
     }
     if m.layout_dirty {
-        fx.extend(reconcile::refresh_desired(m));
+        reconcile::refresh_desired(m);
     }
     // Tree-changing commands can be undone: keep the layout from before.
     let undoable = matches!(
@@ -2459,7 +2470,7 @@ fn cmd_toggle_float(m: &mut Model, fx: &mut Vec<Effect>) -> Reply {
             wi.reason = "tiled with toggle-float".into();
             wi.stubborn = false;
             // Learn it again: what we have may be wrong or out of date.
-            wi.min_size = None;
+            reconcile::forget_minimums(m, &ws);
         }
     }
     m.ws_mut(&ws).unwrap().focused = Some(wid);
@@ -3241,7 +3252,7 @@ fn drop_window(m: &mut Model, wid: WindowId, target: &DropTarget, fx: &mut Vec<E
     wi.stubborn = false;
     if w.mode == WindowMode::Floating {
         wi.reason = "tiled by a gesture".into();
-        wi.min_size = None;
+        reconcile::forget_minimums(m, &dst);
     }
     m.ghosts.remove(&wid);
     m.drags.remove(&wid);
