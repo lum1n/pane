@@ -72,16 +72,11 @@ pub struct ProfileDiff {
 /// Compare `saved` with `live` (a capture of the desk, see
 /// `reducer::capture`) on the connected `displays`.
 pub fn diff(saved: &Profile, live: &Profile, displays: &[Display], config: &Config) -> ProfileDiff {
-    let resolve = |r: &str| {
-        config
-            .display_ref(r)
-            .resolve(displays)
-            .map(|d| d.id.clone())
-    };
+    let resolve = |pd: &ProfileDisplay| pd.resolve(displays, config).map(|d| d.id.clone());
     let live_keys: Vec<Option<(String, String)>> = live
         .displays
         .iter()
-        .map(|pd| resolve(&pd.display).map(|id| (id, pd.workspace.clone())))
+        .map(|pd| resolve(pd).map(|id| (id, pd.workspace.clone())))
         .collect();
     let mut live_used = vec![false; live.displays.len()];
 
@@ -103,7 +98,7 @@ pub fn diff(saved: &Profile, live: &Profile, displays: &[Display], config: &Conf
             arrangement: false,
             sizes: false,
         };
-        let Some(id) = resolve(&sd.display) else {
+        let Some(id) = resolve(sd) else {
             e.change = EntryChange::NotConnected;
             e.updated = Some(push(&mut updated, sd.clone()));
             entries.push(e);
@@ -404,6 +399,7 @@ mod tests {
     fn entry(display: &str, ws: &str, tree: SerNode) -> ProfileDisplay {
         ProfileDisplay {
             display: display.into(),
+            uuid: None,
             workspace: ws.into(),
             tree,
             visible: false,

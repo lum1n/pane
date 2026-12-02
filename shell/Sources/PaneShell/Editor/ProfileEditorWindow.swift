@@ -70,7 +70,7 @@ final class EditorModel {
         var p = Profile(name: "Untitled", display: [])
         for (i, d) in (snapshot?.displays ?? []).sorted(by: { $0.rank < $1.rank }).enumerated() {
             p.display.append(ProfileDisplay(display: defaultRef(rank: i, count: snapshot?.displays.count ?? 1, id: d.id),
-                                            workspace: d.visible_workspace ?? "1", tree: .empty, visible: true))
+                                            uuid: d.id, workspace: d.visible_workspace ?? "1", tree: .empty, visible: true))
         }
         replace(with: p)
         selection = nil

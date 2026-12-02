@@ -6,6 +6,15 @@ import SwiftUI
 struct DeskCanvasView: View {
     let model: EditorModel
 
+    /// Resolve a profile entry against connected displays, mirroring
+    /// `ProfileDisplay::resolve` in pane-core: its pinned UUID first.
+    static func resolve(_ pd: ProfileDisplay, in displays: [SnapDisplay]) -> SnapDisplay? {
+        if let u = pd.uuid, let d = displays.first(where: { $0.id.caseInsensitiveCompare(u) == .orderedSame }) {
+            return d
+        }
+        return resolve(pd.display, in: displays)
+    }
+
     /// Resolve a profile display reference against connected displays,
     /// mirroring `DisplayRef::resolve` in pane-core.
     static func resolve(_ ref: String, in displays: [SnapDisplay]) -> SnapDisplay? {
@@ -30,7 +39,7 @@ struct DeskCanvasView: View {
         let displays = model.snapshot?.displays ?? []
         var out: [DisplayGroup] = []
         for (i, pd) in model.profile.display.enumerated() {
-            let resolved = Self.resolve(pd.display, in: displays)
+            let resolved = Self.resolve(pd, in: displays)
             let key = resolved?.id ?? pd.display.lowercased()
             if let g = out.firstIndex(where: { $0.key == key }) {
                 out[g].entries.append(i)

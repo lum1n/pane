@@ -64,7 +64,8 @@ private struct DiffRow: View {
     let displays: [SnapDisplay]
 
     private var title: String {
-        let name = DeskCanvasView.resolve(entry.display, in: displays)?.name ?? entry.display
+        let resolved = saved.map { DeskCanvasView.resolve($0, in: displays) } ?? DeskCanvasView.resolve(entry.display, in: displays)
+        let name = resolved?.name ?? entry.display
         return "\(name) · workspace \(entry.workspace)"
     }
 

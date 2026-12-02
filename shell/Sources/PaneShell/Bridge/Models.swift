@@ -168,6 +168,9 @@ indirect enum SerNode: Codable, Equatable {
 
 struct ProfileDisplay: Codable, Equatable {
     var display: String
+    /// UUID of the screen the entry was captured on, tried before `display`
+    /// (omitted when unset). Kept here so saving from the editor keeps it.
+    var uuid: String? = nil
     var workspace: String
     var tree: SerNode
     /// Shown on its display after applying (omitted when false).
