@@ -160,6 +160,7 @@ pub fn diff(saved: &Profile, live: &Profile, displays: &[Display], config: &Conf
         e.updated = Some(push(&mut updated, pd));
         entries.push(e);
     }
+    updated.pin_positions(displays, config);
     let drifted = entries
         .iter()
         .any(|e| matches!(e.change, EntryChange::Changed | EntryChange::Removed));
@@ -442,6 +443,15 @@ mod tests {
 
     fn run(saved: &Profile, live: &Profile) -> ProfileDiff {
         diff(saved, live, &displays(), &Config::default())
+    }
+
+    #[test]
+    fn updating_pins_positions() {
+        let tree = row(&[1.0], vec![slot("mail")]);
+        let saved = profile(vec![entry("right", "1", tree.clone())]);
+        let d = run(&saved, &profile(vec![entry("uuid:B", "1", tree)]));
+        assert!(!d.drifted, "a missing pin is not drift");
+        assert_eq!(d.updated.displays[0].uuid.as_deref(), Some("B"));
     }
 
     #[test]

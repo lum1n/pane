@@ -1189,6 +1189,7 @@ impl Core {
                 return Reply::err("no displays connected");
             }
             p.when = Some(ProfileCondition::for_displays(&self.m.displays));
+            p.pin_positions(&self.m.displays, &self.m.config);
             // This desk now has its profile; don't choose again until it changes.
             self.m.auto_topology = Some(pane_core::profile::topology_key(&self.m.displays));
             self.persist_due

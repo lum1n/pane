@@ -170,7 +170,7 @@ These forms work in `[[workspace]].display`, `[[rule]].display` and profile file
 - `uuid:<UUID>`, or a bare UUID;
 - `name:<substring>`, or any other text, matched against the display name.
 
-A captured profile also pins each `[[display]]` entry to the screen it came from with `uuid = "<UUID>"` next to its `display`. While that screen is connected the entry goes to it, so `center` and `right` cannot swap when the arrangement is read differently (stacked monitors, for one); otherwise `display` decides. Delete the `uuid` line to go by the reference alone. Changing an entry's display in the editor drops its `uuid`.
+A captured profile also pins each `[[display]]` entry to the screen it came from with `uuid = "<UUID>"` next to its `display`. While that screen is connected the entry goes to it, so `center` and `right` cannot swap when the arrangement is read differently (stacked monitors, for one); otherwise `display` decides. Applying a profile automatically on these displays (`pane profile auto`) and updating it from the desk also pin entries that go by position (`left`, `center`, `right`), unless the profile's `[when]` does not match or different references land on the same screen. Delete the `uuid` line to go by the reference alone, until the next such pin. Changing an entry's display in the editor drops its `uuid`.
 
 ## Profiles that follow the displays
 

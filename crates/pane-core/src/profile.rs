@@ -9,6 +9,7 @@ use crate::config::Config;
 use crate::display::{Display, DisplayRef};
 use crate::geometry::{Direction, Orientation};
 use crate::tree::{AppSlot, InsertAt, Leaf, NodeId, SerNode, Tree};
+use crate::DisplayId;
 
 pub const PROFILE_VERSION: u32 = 1;
 
@@ -135,6 +136,34 @@ impl ProfileDisplay {
 }
 
 impl Profile {
+    /// Pin entries that go by position to the screen they resolve to now.
+    /// Nothing is pinned on a desk the `[when]` does not match, nor where
+    /// different references land on one screen: positions mean something
+    /// else there than on the profile's own desk.
+    pub fn pin_positions(&mut self, displays: &[Display], config: &Config) {
+        if self
+            .when
+            .as_ref()
+            .is_some_and(|w| w.score(displays, config).is_none())
+        {
+            return;
+        }
+        let targets: Vec<(DisplayRef, Option<DisplayId>)> = self
+            .displays
+            .iter()
+            .map(|pd| {
+                let id = pd.resolve(displays, config).map(|d| d.id.clone());
+                (config.display_ref(&pd.display), id)
+            })
+            .collect();
+        for (pd, (r, id)) in self.displays.iter_mut().zip(&targets) {
+            let shared = || targets.iter().any(|(r2, id2)| id2 == id && r2 != r);
+            if pd.uuid.is_none() && matches!(r, DisplayRef::Position(_)) && !shared() {
+                pd.uuid = id.clone();
+            }
+        }
+    }
+
     pub fn to_toml(&self) -> Result<String, String> {
         toml::to_string_pretty(self).map_err(|e| e.to_string())
     }
@@ -537,6 +566,44 @@ mod tests {
         assert_eq!(pd.resolve(&ds, &cfg).unwrap().id, "R");
         // Its screen is gone: the reference decides.
         assert_eq!(pd.resolve(&subset(&["L", "C"]), &cfg).unwrap().id, "C");
+    }
+
+    #[test]
+    fn pin_positions_only_on_the_profiles_own_desk() {
+        use crate::display::testutil::{subset, three};
+        let cfg = Config::default();
+        let ds = three();
+        let entry = |r: &str| ProfileDisplay {
+            display: r.into(),
+            ..base().displays.remove(0)
+        };
+        let uuids = |p: &Profile| -> Vec<Option<String>> {
+            p.displays.iter().map(|d| d.uuid.clone()).collect()
+        };
+        let mut p = base();
+        p.displays = ["center", "right", "main", "uuid:L"].map(entry).to_vec();
+        // `main` shares C with `center`: ambiguous, so neither is pinned.
+        let mut q = p.clone();
+        q.pin_positions(&ds, &cfg);
+        assert_eq!(uuids(&q), vec![None, Some("R".into()), None, None]);
+
+        p.displays.remove(2);
+        p.when = Some(ProfileCondition::for_displays(&ds));
+        let mut q = p.clone();
+        q.pin_positions(&subset(&["L", "C"]), &cfg);
+        assert_eq!(q, p, "not its desk");
+        q.pin_positions(&ds, &cfg);
+        assert_eq!(uuids(&q), vec![Some("C".into()), Some("R".into()), None]);
+
+        // Stacked monitors trade ranks: the entries stay, and so do the pins.
+        let mut swapped = ds.clone();
+        swapped[1].position_rank = 2;
+        swapped[2].position_rank = 1;
+        assert_eq!(q.displays[0].resolve(&swapped, &cfg).unwrap().id, "C");
+        assert_eq!(q.displays[1].resolve(&swapped, &cfg).unwrap().id, "R");
+        let before = q.clone();
+        q.pin_positions(&swapped, &cfg);
+        assert_eq!(q, before);
     }
 
     #[test]
