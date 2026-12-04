@@ -528,6 +528,53 @@ fn profiles_follow_the_displays() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `profile-when here` pins entries that go by position to the screens they
+/// land on now, so stacked monitors read differently later cannot swap them.
+#[test]
+fn profile_when_here_pins_positions() {
+    let dir = temp_dir("pin");
+    let paths = Paths::new(&dir);
+    std::fs::create_dir_all(paths.profiles()).unwrap();
+    std::fs::write(
+        paths.profile("desk"),
+        "name = \"desk\"\n\
+         [[display]]\ndisplay = \"left\"\nworkspace = \"1\"\ntree = { type = \"container\" }\n\
+         [[display]]\ndisplay = \"right\"\nworkspace = \"1\"\ntree = { type = \"container\" }\n\
+         [[display]]\ndisplay = \"left\"\nworkspace = \"2\"\ntree = { type = \"container\" }\n",
+    )
+    .unwrap();
+    let fake = Fake::new(Arc::default());
+    fake.desk.lock().unwrap().push(screen("D", 1000.0, false));
+    let mut opts = Options::new(paths.clone());
+    opts.hotkeys = false;
+    opts.control_socket = false;
+    let h = runtime::start(Arc::new(fake), opts).unwrap();
+
+    let r = h.command(
+        Command::parse("profile-when here desk").unwrap(),
+        Duration::from_secs(2),
+    );
+    assert!(matches!(r, Reply::Ok { .. }), "{r:?}");
+    let saved = pane_agent::persist::read_profile(&paths.profile("desk")).unwrap();
+    let uuids: Vec<Option<&str>> = saved.displays.iter().map(|d| d.uuid.as_deref()).collect();
+    // Another workspace on `left` is pinned with it.
+    assert_eq!(uuids, vec![Some("C"), Some("D"), Some("C")]);
+    assert_eq!(saved.when.unwrap().displays, vec!["uuid:C", "uuid:D"]);
+
+    // `off` drops the [when] but leaves the pins.
+    let r = h.command(
+        Command::parse("profile-when off desk").unwrap(),
+        Duration::from_secs(2),
+    );
+    assert!(matches!(r, Reply::Ok { .. }), "{r:?}");
+    let saved = pane_agent::persist::read_profile(&paths.profile("desk")).unwrap();
+    assert!(saved.when.is_none());
+    assert_eq!(saved.displays[1].uuid.as_deref(), Some("D"));
+
+    assert!(h.shutdown(Duration::from_secs(3)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Unplugging and replugging a display re-applies the desk's profile even
 /// when it is still the active one, so windows that drifted go back.
 #[test]

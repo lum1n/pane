@@ -870,6 +870,46 @@ fn profile_capture_and_apply_launches_missing_apps() {
     assert!(s.m.pending_slots.is_empty());
 }
 
+/// A profile entry pinned by `uuid` goes to that screen while it is
+/// connected, whatever its position reference says; without the screen the
+/// reference decides.
+#[test]
+fn profile_apply_follows_the_pinned_screen() {
+    let profile = |uuid: Option<&str>| pane_core::profile::Profile {
+        name: "pinned".into(),
+        version: 1,
+        when: None,
+        displays: vec![pane_core::profile::ProfileDisplay {
+            display: "right".into(),
+            uuid: uuid.map(str::to_string),
+            workspace: "3".into(),
+            tree: slot("com.apple.mail"),
+            visible: true,
+        }],
+    };
+    let ws_of_mail = |pin: Option<&str>, connected: &[&str]| {
+        let mut s = Sim::new();
+        s.ev(Event::DisplaysChanged {
+            displays: displays(connected),
+        });
+        s.launch(100, "com.apple.mail");
+        s.window(100, 1, "Inbox", CENTER);
+        let r = s.cmd(Command::ProfileApply {
+            name: None,
+            profile: Some(profile(pin)),
+        });
+        assert!(matches!(r, Reply::Ok { .. }), "{r:?}");
+        s.m.windows[&WindowId(1)].workspace.clone()
+    };
+    assert_eq!(ws_of_mail(None, &["L", "C", "R"]), "R/3");
+    assert_eq!(ws_of_mail(Some("C"), &["L", "C", "R"]), "C/3");
+    assert_eq!(
+        ws_of_mail(Some("C"), &["L", "R"]),
+        "R/3",
+        "pinned screen gone: `right` decides"
+    );
+}
+
 #[test]
 fn pending_slot_expires() {
     let mut s = Sim::new();
