@@ -607,6 +607,51 @@ mod tests {
     }
 
     #[test]
+    fn pin_positions_pins_every_workspace_of_one_reference() {
+        use crate::display::testutil::three;
+        let cfg = Config::default();
+        let entry = |r: &str, ws: &str| ProfileDisplay {
+            display: r.into(),
+            workspace: ws.into(),
+            ..base().displays.remove(0)
+        };
+        let mut p = base();
+        // Two workspaces on `center` share C, but through the same
+        // reference: that is not ambiguous, so both are pinned.
+        p.displays = vec![entry("center", "1"), entry("center", "2")];
+        p.pin_positions(&three(), &cfg);
+        assert_eq!(p.displays[0].uuid.as_deref(), Some("C"));
+        assert_eq!(p.displays[1].uuid.as_deref(), Some("C"));
+    }
+
+    #[test]
+    fn pin_positions_keeps_existing_pins_and_skips_other_references() {
+        use crate::display::testutil::three;
+        let cfg = Config::default();
+        let entry = |r: &str| ProfileDisplay {
+            display: r.into(),
+            ..base().displays.remove(0)
+        };
+        let mut p = base();
+        p.displays = ["left", "main", "name:Display R"].map(entry).to_vec();
+        // Pinned elsewhere by hand: the pin wins over where `left` is now.
+        p.displays[0].uuid = Some("R".into());
+        p.pin_positions(&three(), &cfg);
+        assert_eq!(p.displays[0].uuid.as_deref(), Some("R"));
+        // `main` and names are not positions; they don't swap on their own.
+        assert_eq!(p.displays[1].uuid, None);
+        assert_eq!(p.displays[2].uuid, None);
+    }
+
+    #[test]
+    fn pin_positions_without_displays_changes_nothing() {
+        let mut p = base();
+        let before = p.clone();
+        p.pin_positions(&[], &Config::default());
+        assert_eq!(p, before);
+    }
+
+    #[test]
     fn changing_an_entrys_display_unpins_it() {
         let mut p = base();
         p.displays[0].uuid = Some("L".into());
