@@ -9,7 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var editor: ProfileEditorWindow?
     private var settings: SettingsWindowController?
     private var shownAxPrompt = false
-    private var appearanceObservation: NSKeyValueObservation?
+    /// Full-colour app icons over the template image in the button.
+    private let iconOverlay = PassThroughImageView()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -17,9 +18,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.imagePosition = .imageOnly
         statusItem.button?.toolTip = "Pane"
         statusItem.menu = statusMenu.menu
-        // Full-colour icons (app icons on) follow light and dark menu bars.
-        appearanceObservation = statusItem.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.redrawIcon() } }
+        if let button = statusItem.button {
+            // Same bounds, centred, unscaled: lines up with the button's image.
+            iconOverlay.frame = button.bounds
+            iconOverlay.autoresizingMask = [.width, .height]
+            iconOverlay.imageScaling = .scaleNone
+            iconOverlay.imageAlignment = .alignCenter
+            button.addSubview(iconOverlay)
         }
         NoticeHUD.shared.anchor = statusItem.button
         statusMenu.openEditor = { [weak self] in self?.showEditor() }
@@ -108,9 +113,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func redrawIcon(_ snapshot: Snapshot? = nil) {
         guard let button = statusItem.button else { return }
-        let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let s = snapshot ?? PaneCore.shared.snapshot
-        button.image = StatusIconRenderer.render(s, dark: dark)
+        let r = StatusIconRenderer.render(s)
+        button.image = r.image
+        iconOverlay.image = r.icons
         button.toolTip = s?.profile_drift == true
             ? "Pane: the desk differs from “\(s?.active_profile ?? "")”"
             : "Pane"
@@ -132,4 +138,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings == nil { settings = SettingsWindowController() }
         settings?.show()
     }
+}
+
+/// An image view that never takes the mouse, so clicks reach the status button.
+private final class PassThroughImageView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

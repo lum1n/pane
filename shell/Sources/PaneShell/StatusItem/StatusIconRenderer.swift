@@ -8,8 +8,10 @@ import AppKit
 ///
 /// A dot top right means the desk no longer matches the active profile.
 ///
-/// With app icons off the image is a template, so the menu bar tints it.
-/// With them on it is drawn in full colour for `dark` or light menu bars.
+/// Everything but the app icons is a template image, so the menu bar tints
+/// it like every other status item (it follows the wallpaper-tinted menu bar,
+/// not just the system appearance). The app icons, when on, come as a second,
+/// full-colour image of the same size to draw on top.
 enum StatusIconRenderer {
     static let height: CGFloat = 18
 
@@ -80,12 +82,19 @@ enum StatusIconRenderer {
         return l
     }
 
-    static func render(_ snapshot: Snapshot?, dark: Bool = false) -> NSImage {
-        guard let s = snapshot, let l = layout(s) else { return placeholder() }
+    struct Rendered {
+        /// Template: outlines, tiles, dots and the name.
+        var image: NSImage
+        /// Full colour app icons, same size as `image`, or nil if none.
+        var icons: NSImage?
+    }
+
+    static func render(_ snapshot: Snapshot?) -> Rendered {
+        guard let s = snapshot, let l = layout(s) else { return Rendered(image: placeholder()) }
         let appIcons = s.appearance?.app_icons ?? false
         let drift = s.profile_drift == true
         // A template is tinted by the menu bar; black is the template colour.
-        let ink: NSColor = appIcons && dark ? .white : .black
+        let ink: NSColor = .black
         // Looked up here, not while drawing.
         let tileIcons = l.tiles.map { appIcons ? icon(for: $0.tile.bundle_id, fitting: $0.rect) : nil }
 
@@ -98,11 +107,10 @@ enum StatusIconRenderer {
             }
 
             for (t, icon) in zip(l.tiles, tileIcons) {
-                if case let (img, rect)? = icon {
+                if icon != nil {
                     ink.withAlphaComponent(t.tile.focused ? 0.55 : 0.22).setFill()
+                    // The icon itself goes on the full-colour layer.
                     NSBezierPath(rect: t.rect).fill()
-                    img.draw(in: rect, from: .zero, operation: .sourceOver,
-                             fraction: t.tile.focused ? 1 : 0.7, respectFlipped: true, hints: nil)
                     if t.tile.focused {
                         ink.setStroke()
                         let p = NSBezierPath(rect: t.rect.insetBy(dx: 0.3, dy: 0.3))
@@ -146,8 +154,18 @@ enum StatusIconRenderer {
             }
             return true
         }
-        image.isTemplate = !appIcons
-        return image
+        image.isTemplate = true
+
+        let drawn = zip(l.tiles, tileIcons).compactMap { t, icon in icon.map { (t.tile.focused, $0.0, $0.1) } }
+        guard !drawn.isEmpty else { return Rendered(image: image) }
+        let icons = NSImage(size: l.size, flipped: true) { _ in
+            for (focused, img, rect) in drawn {
+                img.draw(in: rect, from: .zero, operation: .sourceOver,
+                         fraction: focused ? 1 : 0.7, respectFlipped: true, hints: nil)
+            }
+            return true
+        }
+        return Rendered(image: image, icons: icons)
     }
 
     /// The app's icon centred in `tile`, if the tile has room for one

@@ -43,7 +43,7 @@ struct GeneralPane: View {
                 } header: {
                     Text("Menu Bar")
                 } footer: {
-                    footer("Click a tile in the menu bar icon to focus its window. Name workspaces in config.toml under [workspace_names].")
+                    footer("Name workspaces in config.toml under [workspace_names].")
                 }
                 placementSection(s)
                 profileSection(s)
