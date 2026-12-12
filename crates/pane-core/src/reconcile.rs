@@ -115,6 +115,7 @@ fn keep_on_display(m: &Model, wid: WindowId, r: Rect, area: &Rect) -> Rect {
 }
 
 /// Enforce the model's invariants, whatever sequence of events led here:
+/// no window is in a workspace whose display is unplugged;
 /// every window is in an existing workspace; a tiled window has exactly one
 /// leaf, in its own workspace's tree; a floating window is in exactly its
 /// own workspace's floating list. Returns how many windows were fixed.
@@ -195,6 +196,12 @@ pub fn repair(m: &mut Model) -> usize {
                 }
             }
         }
+    }
+    // No window stays on a display that is gone (see `fold`). After the
+    // fixes above, so a window's leaf is where its workspace says.
+    crate::fold::return_home(m);
+    if crate::fold::fold_guests(m) {
+        fixed += 1;
     }
     fixed
 }

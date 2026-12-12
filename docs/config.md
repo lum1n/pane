@@ -121,7 +121,7 @@ Shortcuts set in Settings are written relative to the modifier (`"mod-cmd-y"`) w
 ## Which windows tile
 
 Pane tiles standard, resizable windows of regular (Dock) apps. It floats:
-- dialogs, sheets and panels;
+- dialogs, sheets and panels (a resizable window with an unusual AX subrole, often the main window of a Java or Electron app, tiles);
 - windows that cannot be resized;
 - modal windows;
 - windows of menu-bar or accessory apps;
@@ -153,6 +153,15 @@ Workspaces are per display: each display has its own `1`-`9` (any name works wit
 `[workspace_names]` gives workspaces a name to show next to their number: in the menu bar icon (the workspace shown on the focused display, beside the desk), in the menu (`2 · web`) and in the palette, where you can search by it (`Workspace 2 · web`; windows say `workspace 2 (web)`). A key is a workspace (`"1"`, on every display) or `DISPLAY:WORKSPACE` with any display reference below (`"right:3"`, `"uuid:<UUID>:2"`); the display form wins. Names are 1-32 characters; the icon shows the first 16. Workspaces keep their number for commands, so `mod-3` and `workspace 3` still work.
 
 Commands that take a workspace accept `NAME` (on the focused display) or `DISPLAY:NAME`, e.g. `pane ws left:2`, `pane ws main:web`, or `pane ws uuid:<UUID>:3`.
+
+### The active profile's workspaces
+
+The workspaces the active profile lays out hold its apps only. A window that fills none of its slots is kept out of them, so the profile stays as you defined it and nothing ends up hidden behind it:
+
+- another window of an app the profile names tiles next to that app's window, on its workspace;
+- a window of any other app tiles on the display's **overflow workspace**, the first number after the profile's workspaces there (a profile on `1` and `2` sends the rest to `3`).
+
+This happens when the profile is applied, when a window opens, and when a display is unplugged. A new window sent to a workspace you are not looking at is shown with it, so it is never out of sight. A `[[rule]]` that names a workspace wins, and moving a window by hand is left alone.
 
 ## Menu bar icon
 
@@ -203,7 +212,7 @@ Pane compares the active profile's saved file with the desk whenever the desk ch
 - Entries for displays that are not connected cannot be compared and stay as they are.
 - Nothing is compared until the startup scan has found the windows.
 
-Updating writes the desk into the profile file: changed workspaces take the desk's tree, keeping each slot's `title` regex and `launch_args` where the same app is still there; workspaces whose apps are all gone are dropped (kept empty if marked to be shown); the name and `[when]` stay. `pane profile diff [NAME]` prints the comparison as JSON (`entries[].change` is `unchanged`, `changed`, `added`, `removed` or `not_connected`; `updated` is the profile updating would save). `pane profile update [NAME]` saves it. Without a name both use the active profile.
+Updating writes the desk into the profile file: changed workspaces take the desk's tree, keeping each slot's `title` regex (and any `launch_args`, which Pane no longer uses) where the same app is still there; workspaces whose apps are all gone are dropped (kept empty if marked to be shown); the name and `[when]` stay. `pane profile diff [NAME]` prints the comparison as JSON (`entries[].change` is `unchanged`, `changed`, `added`, `removed` or `not_connected`; `updated` is the profile updating would save). `pane profile update [NAME]` saves it. Without a name both use the active profile.
 
 ## Shortcut commands
 

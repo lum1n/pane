@@ -260,7 +260,11 @@ pub fn decide(rules: &[Rule], w: &WindowTraits, auto_float_below: f64) -> Decisi
 /// A missing close button only counts for non-standard windows: apps with
 /// custom (frameless) title bars often have no AXCloseButton.
 pub fn float_reason(w: &WindowTraits, below: f64) -> Option<&'static str> {
-    if w.role != WindowRole::Standard {
+    // An unusual subrole (AXUnknown and the like) on a resizable window is
+    // most often the main window of a Java or Electron app: it tiles, if the
+    // checks below agree.
+    let main_like = w.role == WindowRole::Other && w.resizable;
+    if w.role != WindowRole::Standard && !main_like {
         return Some(match w.role {
             WindowRole::Dialog => "dialog",
             WindowRole::Sheet => "sheet",

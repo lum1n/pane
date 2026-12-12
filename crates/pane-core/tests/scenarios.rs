@@ -637,46 +637,207 @@ fn move_window_across_display_edge() {
     assert_eq!(s.frame(1).w, 1908.0);
 }
 
-#[test]
-fn unplug_and_replug_keeps_everything_reachable() {
+/// R shows R/2 with windows 3 and 4 side by side; R/3 (hidden) has 2.
+fn desk_with_right_windows() -> Sim {
     let mut s = Sim::new();
     s.launch(100, "a");
     s.window(100, 1, "centre", CENTER);
     s.cmd(Command::FocusDisplay { which: Cycle::Next });
     assert_eq!(s.m.focus_display.as_deref(), Some("R"));
-    s.window(100, 2, "right", CENTER);
+    s.cmd(Command::Workspace { name: "3".into() });
+    s.window(100, 2, "right3", CENTER);
     s.cmd(Command::Workspace { name: "2".into() });
-    s.window(100, 3, "right2", CENTER);
+    s.window(100, 3, "right2a", CENTER);
+    s.window(100, 4, "right2b", CENTER);
+    assert_eq!(s.m.windows[&WindowId(2)].workspace, "R/3");
     assert_eq!(s.m.windows[&WindowId(3)].workspace, "R/2");
+    s
+}
+
+fn on_display(s: &Sim, wid: u32, d: &str) -> bool {
+    let f = s.frame(wid);
+    s.m.display(d).is_some_and(|d| {
+        d.visible_frame
+            .intersection(&f)
+            .is_some_and(|i| i.w > 10.0 && i.h > 10.0)
+    })
+}
+
+#[test]
+fn unplugged_display_windows_join_the_displays_that_are_left() {
+    let mut s = desk_with_right_windows();
+    let (r3, r4) = (s.frame(3), s.frame(4));
     s.ev(Event::DisplaysChanged {
         displays: displays(&["L", "C"]),
     });
-    // R's workspaces are guests on C (its neighbour), hidden; C keeps C/1.
+    // What R showed is now tiled on C, next to what C showed.
     assert_eq!(s.m.visible["C"], "C/1");
-    assert_eq!(s.m.ws("R/2").unwrap().display, "C");
-    assert!(s.on_screen(1));
-    assert!(!s.on_screen(2) && !s.on_screen(3));
-    // Reachable by name.
-    s.cmd(Command::FocusDisplay { which: Cycle::Next });
-    let r = s.cmd(Command::Workspace {
-        name: "uuid:R:2".into(),
-    });
-    assert!(matches!(r, Reply::Ok { .. }), "{r:?}");
-    assert!(s.on_screen(3));
-    // mod-1 on C (still focused) means C's own workspace 1.
-    assert_eq!(s.m.focus_display.as_deref(), Some("C"));
-    s.ev(Event::Command {
-        cmd: Command::Workspace { name: "1".into() },
-        token: None,
-    });
-    assert_eq!(s.m.visible["C"], "C/1");
+    for w in [1, 3, 4] {
+        assert_eq!(s.m.windows[&WindowId(w)].workspace, "C/1", "window {w}");
+        assert_eq!(s.m.windows[&WindowId(w)].mode, WindowMode::Tiled);
+        assert!(on_display(&s, w, "C"), "window {w} on C: {:?}", s.frame(w));
+    }
+    // R's hidden "3" became C's "3": mod-3 finds it.
+    assert_eq!(s.m.windows[&WindowId(2)].workspace, "C/3");
+    assert!(!s.on_screen(2));
+    s.cmd(Command::Workspace { name: "3".into() });
+    assert!(on_display(&s, 2, "C"));
+    s.cmd(Command::Workspace { name: "1".into() });
+    // No window is left in a workspace of the gone display.
+    assert!(s.m.windows.values().all(|w| !w.workspace.starts_with("R/")));
+
     s.ev(Event::DisplaysChanged {
         displays: displays(&["L", "C", "R"]),
     });
     assert_eq!(s.m.visible["R"], "R/2", "R shows what it showed before");
     assert_eq!(s.m.visible["C"], "C/1");
-    assert!(s.on_screen(3) && s.frame(3).x >= 1920.0);
+    assert_eq!(s.m.windows[&WindowId(1)].workspace, "C/1");
+    assert_eq!(s.m.windows[&WindowId(2)].workspace, "R/3");
+    assert_eq!(s.m.windows[&WindowId(3)].workspace, "R/2");
+    assert_eq!(s.m.windows[&WindowId(4)].workspace, "R/2");
+    assert_eq!((s.frame(3), s.frame(4)), (r3, r4), "same tiles as before");
+    assert_eq!(s.frame(1), {
+        let mut t = Sim::new();
+        t.launch(100, "a");
+        t.window(100, 1, "centre", CENTER);
+        t.frame(1)
+    });
     assert!(!s.on_screen(2));
+    assert!(s.m.folded.is_empty());
+}
+
+#[test]
+fn floating_windows_follow_their_display_and_come_back() {
+    let mut s = Sim::new();
+    s.launch(100, "a");
+    s.cmd(Command::FocusDisplay { which: Cycle::Next });
+    s.window(100, 1, "tile", CENTER);
+    let float = Rect::new(1920.0 + 300.0, 200.0, 500.0, 400.0);
+    s.window(100, 2, "float", float);
+    s.focus(100, 2);
+    s.cmd(Command::ToggleFloat);
+    s.m.windows.get_mut(&WindowId(2)).unwrap().float_frame = Some(float);
+    s.m.last_sent.clear();
+    s.m.layout_dirty = true;
+    s.tick(10);
+    assert_eq!(s.frame(2), float);
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C"]),
+    });
+    assert_eq!(s.m.windows[&WindowId(2)].mode, WindowMode::Floating);
+    assert_eq!(
+        s.frame(2),
+        Rect::new(300.0, 200.0, 500.0, 400.0),
+        "same place on C"
+    );
+    assert!(on_display(&s, 1, "C"));
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C", "R"]),
+    });
+    assert_eq!(s.frame(2), float, "back where it was on R");
+    assert!(on_display(&s, 1, "R"));
+}
+
+#[test]
+fn windows_moved_while_unplugged_stay_where_they_were_put() {
+    let mut s = desk_with_right_windows();
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C"]),
+    });
+    s.focus(100, 3);
+    s.cmd(Command::MoveToWorkspace { name: "5".into() });
+    assert_eq!(s.m.windows[&WindowId(3)].workspace, "C/5");
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C", "R"]),
+    });
+    assert_eq!(
+        s.m.windows[&WindowId(3)].workspace,
+        "C/5",
+        "the user put it there"
+    );
+    assert_eq!(s.m.windows[&WindowId(4)].workspace, "R/2");
+    assert!(on_display(&s, 4, "R"));
+}
+
+#[test]
+fn unplugging_one_display_after_another_keeps_every_window_on_screen() {
+    let mut s = desk_with_right_windows();
+    s.cmd(Command::FocusDisplay { which: Cycle::Prev });
+    s.cmd(Command::FocusDisplay { which: Cycle::Prev });
+    assert_eq!(s.m.focus_display.as_deref(), Some("L"));
+    s.window(100, 5, "left", CENTER);
+    // macOS reports the change in steps.
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C"]),
+    });
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L"]),
+    });
+    for w in [1, 3, 4, 5] {
+        assert!(on_display(&s, w, "L"), "window {w}: {:?}", s.frame(w));
+        assert_eq!(s.m.windows[&WindowId(w)].mode, WindowMode::Tiled);
+    }
+    assert!(s.m.windows.values().all(|w| w.workspace.starts_with("L/")));
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C"]),
+    });
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C", "R"]),
+    });
+    assert!(on_display(&s, 1, "C"));
+    assert!(on_display(&s, 3, "R") && on_display(&s, 4, "R"));
+    assert!(on_display(&s, 5, "L"));
+    assert_eq!(s.m.windows[&WindowId(2)].workspace, "R/3");
+}
+
+#[test]
+fn windows_that_land_on_a_gone_display_are_brought_over() {
+    // Whatever put it there (undo, a remembered placement, a profile slot),
+    // a window never stays in a workspace of an unplugged display.
+    let mut s = desk_with_right_windows();
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C"]),
+    });
+    let w = s.m.windows.get_mut(&WindowId(3)).unwrap();
+    w.workspace = "R/2".into();
+    s.m.layout_dirty = true;
+    s.tick(10);
+    assert_eq!(s.m.windows[&WindowId(3)].workspace, "C/1");
+    assert!(on_display(&s, 3, "C"));
+}
+
+#[test]
+fn restart_while_unplugged_still_sends_windows_home() {
+    let mut s = desk_with_right_windows();
+    let (r3, r4) = (s.frame(3), s.frame(4));
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C"]),
+    });
+    refresh_placements(&mut s.m);
+    let json = serde_json::to_string(&s.m.to_state()).unwrap();
+    let state = serde_json::from_str(&json).unwrap();
+    // Pane starts again with every display back.
+    let mut s2 = Sim::with(Model::from_state(Config::default(), &state, s.now));
+    s2.frames = s.frames.clone();
+    s2.launch(100, "a");
+    s2.ev(Event::WindowsDiscovered {
+        pid: 100,
+        windows: (1..=4)
+            .map(|i| {
+                probe(
+                    100,
+                    i,
+                    ["centre", "right3", "right2a", "right2b"][i as usize - 1],
+                    CENTER,
+                )
+            })
+            .collect(),
+        initial: true,
+    });
+    assert_eq!(s2.m.windows[&WindowId(3)].workspace, "R/2");
+    assert_eq!(s2.m.windows[&WindowId(4)].workspace, "R/2");
+    assert_eq!(s2.m.windows[&WindowId(2)].workspace, "R/3");
+    assert_eq!((s2.frame(3), s2.frame(4)), (r3, r4));
 }
 
 #[test]
@@ -697,13 +858,11 @@ fn empty_guests_are_hidden_from_snapshot_and_cycling() {
             .iter()
             .any(|w| w.id == id)
     };
-    assert!(listed(&s, "R/1"), "a guest with windows is listed");
-    s.ev(Event::WindowDestroyed {
-        pid: 100,
-        wid: WindowId(2),
-    });
-    assert!(s.m.ws("R/1").unwrap().is_guest(), "still kept as a guest");
-    assert!(!listed(&s, "R/1"), "an empty guest is not listed");
+    assert!(s.m.ws("R/1").unwrap().is_guest(), "kept as a guest");
+    assert!(
+        !listed(&s, "R/1"),
+        "its window moved to C, so it is not listed"
+    );
     // Cycling on C skips it (C/1 is the only stop, so nothing changes).
     s.focus(100, 1);
     assert_eq!(s.m.focus_display.as_deref(), Some("C"));
@@ -827,7 +986,7 @@ fn pane_restart_restores_layout_from_state() {
 }
 
 #[test]
-fn profile_capture_and_apply_launches_missing_apps() {
+fn profile_capture_and_apply_never_opens_apps() {
     let mut s = Sim::new();
     s.launch(100, "com.apple.mail");
     s.launch(200, "com.apple.Safari");
@@ -852,22 +1011,19 @@ fn profile_capture_and_apply_launches_missing_apps() {
     assert!(s.launches.is_empty());
     assert_eq!((s.frame(1), s.frame(2)), before);
 
-    // Mail quits; applying again launches it into its slot.
+    // Mail quits; applying again does not open it, and its slot takes no
+    // space until you do.
     s.ev(Event::AppTerminated { pid: 100 });
     s.cmd(Command::ProfileApply {
         name: None,
         profile: Some(profile),
     });
-    assert_eq!(s.launches, vec!["com.apple.mail".to_string()]);
-    assert_eq!(
-        s.frame(2),
-        before.1,
-        "slot keeps its space while Mail launches"
-    );
+    assert!(s.launches.is_empty(), "Pane never opens apps");
+    assert_eq!(s.frame(2).w, 1908.0);
     s.launch(101, "com.apple.mail");
     s.window(101, 11, "Inbox", CENTER);
-    assert_eq!(s.frame(11), before.0);
-    assert!(s.m.pending_slots.is_empty());
+    assert_eq!(s.frame(11), before.0, "Mail goes into its slot");
+    assert_eq!(s.frame(2), before.1);
 }
 
 /// A profile entry pinned by `uuid` goes to that screen while it is
@@ -911,7 +1067,7 @@ fn profile_apply_follows_the_pinned_screen() {
 }
 
 #[test]
-fn pending_slot_expires() {
+fn slot_of_an_app_that_is_not_running_takes_no_space() {
     let mut s = Sim::new();
     let mut p = capture(&s.m, "x");
     p.displays[1].tree = pane_core::tree::SerNode::Container {
@@ -928,9 +1084,7 @@ fn pending_slot_expires() {
         name: None,
         profile: Some(p),
     });
-    assert_eq!(s.m.pending_slots.len(), 1);
-    s.tick(31_000);
-    assert!(s.m.pending_slots.is_empty());
+    assert!(s.launches.is_empty());
     assert!(s.m.slot_frames.is_empty());
 }
 
@@ -1325,11 +1479,9 @@ fn profile_stays_until_another_is_applied() {
         profile: Some(p),
     });
     assert_eq!(s.m.active_profile.as_deref(), Some("work"));
-    assert_eq!(s.launches.len(), 2, "Mail and Terminal are launched");
-    let half = s.frame(2);
-    assert!(half.w < 1000.0, "Mail's slot is reserved while it launches");
-
-    // Mail never shows up: the slot stops taking space but is not deleted.
+    assert!(s.launches.is_empty(), "Mail and Terminal are not opened");
+    // Mail's slot takes no space while Mail is not running, and is kept.
+    assert_eq!(s.frame(2).w, 1908.0);
     s.tick(31_000);
     assert_eq!(s.frame(2).w, 1908.0);
     // Switching workspaces and opening other windows does not lose it.
@@ -1341,6 +1493,10 @@ fn profile_stays_until_another_is_applied() {
         s.m.ws("C/2").is_some(),
         "the profile's workspace 2 is kept while empty"
     );
+    // Not in the profile: it opens on the next free workspace, shown.
+    assert_eq!(s.m.windows[&WindowId(3)].workspace, "C/3");
+    assert_eq!(s.m.visible["C"], "C/3");
+    s.cmd(Command::Workspace { name: "1".into() });
     // Mail launches much later: it goes into its slot, left of Safari.
     s.launch(100, "com.apple.mail");
     s.window(100, 1, "Inbox", CENTER);
@@ -3010,7 +3166,7 @@ fn undo_reverts_a_profile_apply() {
     });
     assert_eq!(s.m.active_profile.as_deref(), Some("work"));
     assert_eq!(s.m.visible["C"], "C/3");
-    assert!(s.frame(2).w < 1000.0);
+    assert!(s.launches.is_empty());
 
     assert_eq!(undo(&mut s), Reply::ok());
     assert_eq!(s.m.active_profile, None);
@@ -3474,4 +3630,235 @@ fn float_moved_by_macos_keeps_its_workspace() {
         frame: pushed,
     });
     assert_eq!(s.m.windows[&WindowId(1)].workspace, "R/1");
+}
+
+#[test]
+fn profile_slot_windows_leave_with_their_display_and_take_the_slot_back() {
+    let mut s = Sim::new();
+    s.launch(100, "com.apple.mail");
+    s.window(100, 1, "Inbox", CENTER);
+    let profile = pane_core::profile::Profile {
+        name: "desk".into(),
+        version: 1,
+        when: None,
+        displays: vec![pane_core::profile::ProfileDisplay {
+            display: "right".into(),
+            uuid: None,
+            workspace: "1".into(),
+            tree: slot("com.apple.mail"),
+            visible: true,
+        }],
+    };
+    let r = s.cmd(Command::ProfileApply {
+        name: None,
+        profile: Some(profile),
+    });
+    assert!(matches!(r, Reply::Ok { .. }), "{r:?}");
+    assert_eq!(s.m.windows[&WindowId(1)].workspace, "R/1");
+    assert!(s.m.windows[&WindowId(1)].slot.is_some());
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C"]),
+    });
+    assert_eq!(s.m.windows[&WindowId(1)].workspace, "C/1");
+    assert!(on_display(&s, 1, "C"));
+    assert!(
+        s.m.windows[&WindowId(1)].slot.is_none(),
+        "C/1 is not its slot"
+    );
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C", "R"]),
+    });
+    assert_eq!(s.m.windows[&WindowId(1)].workspace, "R/1");
+    assert!(
+        s.m.windows[&WindowId(1)].slot.is_some(),
+        "fills its slot again"
+    );
+    assert!(on_display(&s, 1, "R"));
+    // Closing it gives the slot back, on R.
+    s.ev(Event::WindowDestroyed {
+        pid: 100,
+        wid: WindowId(1),
+    });
+    let root = s.m.ws("R/1").unwrap().root;
+    assert!(s
+        .m
+        .tree
+        .find_leaf(root, |l| matches!(l, pane_core::tree::Leaf::Slot(_)))
+        .is_some());
+}
+
+/// Profile "desk": mail on C:1, notes on C:2. Running: mail (1), notes (2)
+/// and finder (3), all opened on C/1.
+fn desk_profile() -> Sim {
+    let mut s = Sim::new();
+    s.launch(100, "com.apple.mail");
+    s.launch(200, "com.apple.notes");
+    s.launch(300, "com.apple.finder");
+    s.window(100, 1, "Inbox", CENTER);
+    s.window(200, 2, "Notes", CENTER);
+    s.window(300, 3, "Desktop", CENTER);
+    let entry = |ws: &str, bundle: &str| pane_core::profile::ProfileDisplay {
+        display: "main".into(),
+        uuid: None,
+        workspace: ws.into(),
+        tree: slot(bundle),
+        visible: ws == "1",
+    };
+    let profile = pane_core::profile::Profile {
+        name: "desk".into(),
+        version: 1,
+        when: None,
+        displays: vec![entry("1", "com.apple.mail"), entry("2", "com.apple.notes")],
+    };
+    let r = s.cmd(Command::ProfileApply {
+        name: None,
+        profile: Some(profile),
+    });
+    assert!(matches!(r, Reply::Ok { .. }), "{r:?}");
+    s
+}
+
+fn ws_of(s: &Sim, wid: u32) -> String {
+    s.m.windows[&WindowId(wid)].workspace.to_string()
+}
+
+#[test]
+fn apps_outside_the_profile_tile_on_the_next_free_workspace() {
+    let s = desk_profile();
+    assert_eq!(ws_of(&s, 1), "C/1");
+    assert_eq!(ws_of(&s, 2), "C/2");
+    assert_eq!(ws_of(&s, 3), "C/3", "finder is not in the profile");
+    assert_eq!(s.m.windows[&WindowId(3)].mode, WindowMode::Tiled);
+    assert_eq!(s.m.visible["C"], "C/1");
+    assert!(on_display(&s, 1, "C"));
+    assert_eq!(s.frame(1).w, 1908.0, "mail has C/1 to itself");
+}
+
+#[test]
+fn more_windows_of_a_profile_app_tile_next_to_it() {
+    let mut s = desk_profile();
+    s.cmd(Command::Workspace { name: "2".into() });
+    // A second mail window, opened while C/2 (notes) is shown.
+    s.window(100, 4, "Draft", CENTER);
+    assert_eq!(ws_of(&s, 4), "C/1", "with the rest of mail");
+    assert_eq!(s.m.windows[&WindowId(4)].mode, WindowMode::Tiled);
+    assert_eq!(s.m.visible["C"], "C/1", "shown, not lost");
+    assert!(on_display(&s, 1, "C") && on_display(&s, 4, "C"));
+    assert!(
+        s.frame(1).w < 1000.0 && s.frame(4).w < 1000.0,
+        "side by side"
+    );
+}
+
+#[test]
+fn new_windows_of_other_apps_go_to_the_overflow_workspace_and_are_shown() {
+    let mut s = desk_profile();
+    s.focus(100, 1);
+    s.window(300, 4, "Downloads", CENTER);
+    assert_eq!(ws_of(&s, 4), "C/3");
+    assert_eq!(
+        s.m.visible["C"], "C/3",
+        "the display follows the new window"
+    );
+    assert!(on_display(&s, 3, "C") && on_display(&s, 4, "C"));
+    assert_eq!(s.m.focus_window, Some(WindowId(4)));
+    // While on the overflow workspace, new windows simply open there.
+    s.launch(400, "com.apple.Safari");
+    s.window(400, 5, "Start", CENTER);
+    assert_eq!(ws_of(&s, 5), "C/3");
+}
+
+#[test]
+fn moving_a_window_into_a_profile_workspace_by_hand_sticks() {
+    let mut s = desk_profile();
+    s.cmd(Command::Workspace { name: "3".into() });
+    s.focus(300, 3);
+    s.cmd(Command::MoveToWorkspace { name: "1".into() });
+    assert_eq!(ws_of(&s, 3), "C/1");
+    s.tick(5000);
+    assert_eq!(ws_of(&s, 3), "C/1");
+}
+
+#[test]
+fn windows_of_an_unplugged_display_keep_out_of_profile_workspaces() {
+    let mut s = desk_profile();
+    s.cmd(Command::FocusDisplay { which: Cycle::Next });
+    assert_eq!(s.m.focus_display.as_deref(), Some("R"));
+    s.launch(400, "com.apple.Safari");
+    s.window(400, 4, "Start", CENTER);
+    s.window(100, 5, "Mail 2", CENTER);
+    assert_eq!(ws_of(&s, 4), "R/1");
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C"]),
+    });
+    assert_eq!(ws_of(&s, 4), "C/3", "safari is not in the profile");
+    assert_eq!(ws_of(&s, 5), "C/1", "mail joins mail");
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C", "R"]),
+    });
+    assert_eq!(ws_of(&s, 4), "R/1");
+    assert_eq!(ws_of(&s, 5), "R/1");
+}
+
+#[test]
+fn resizable_windows_with_an_unusual_role_tile() {
+    let mut s = Sim::new();
+    s.launch(100, "com.jetbrains.intellij");
+    s.window(100, 1, "project-a", CENTER);
+    let mut p = probe(100, 2, "project-b", CENTER);
+    p.role = WindowRole::Other;
+    s.frames.insert(WindowId(2), p.frame);
+    s.ev(Event::WindowsDiscovered {
+        pid: 100,
+        windows: vec![p],
+        initial: false,
+    });
+    assert_eq!(s.m.windows[&WindowId(2)].mode, WindowMode::Tiled);
+    assert!(s.frame(1).w < 1000.0 && s.frame(2).w < 1000.0);
+}
+
+#[test]
+fn opening_a_profile_app_later_puts_it_in_its_slot_and_shows_it() {
+    let mut s = Sim::new();
+    s.tick(2000);
+    s.launch(200, "com.apple.Safari");
+    s.window(200, 2, "Web", CENTER);
+    let entry = |ws: &str, bundle: &str| pane_core::profile::ProfileDisplay {
+        display: "main".into(),
+        uuid: None,
+        workspace: ws.into(),
+        tree: slot(bundle),
+        visible: ws == "2",
+    };
+    let p = pane_core::profile::Profile {
+        name: "work".into(),
+        version: 1,
+        when: None,
+        displays: vec![entry("1", "com.apple.mail"), entry("2", "com.apple.Safari")],
+    };
+    s.cmd(Command::ProfileApply {
+        name: None,
+        profile: Some(p),
+    });
+    assert!(s.launches.is_empty(), "Mail is not opened");
+    assert_eq!(s.m.visible["C"], "C/2");
+    // Much later, on another workspace, you open Mail yourself.
+    s.cmd(Command::Workspace { name: "3".into() });
+    s.tick(60_000);
+    s.launch(100, "com.apple.mail");
+    s.window(100, 1, "Inbox", CENTER);
+    assert_eq!(ws_of(&s, 1), "C/1", "into its slot");
+    assert!(s.m.windows[&WindowId(1)].slot.is_some());
+    assert_eq!(s.m.visible["C"], "C/1", "and shown");
+    assert!(on_display(&s, 1, "C"));
+    // Mail was running without windows: a new window still goes to its slot.
+    s.ev(Event::WindowDestroyed {
+        pid: 100,
+        wid: WindowId(1),
+    });
+    s.cmd(Command::Workspace { name: "3".into() });
+    s.tick(60_000);
+    s.window(100, 3, "Inbox", CENTER);
+    assert_eq!(ws_of(&s, 3), "C/1");
+    assert_eq!(s.m.visible["C"], "C/1");
 }

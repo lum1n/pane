@@ -27,7 +27,9 @@ Run these after `make run`, with `make logs` open in a terminal. `pane` refers t
 - [ ] No hidden window peeks out on a neighbouring display.
 - [ ] Switch back and forth between workspaces many times, opening apps in between: windows are always in their tiles, never in a corner.
 - [ ] Minimize a window, switch away and back: it stays minimized.
-- [ ] Unplug right: its workspaces are hidden on the centre display (listed in the menu as "<display>: N"), whose visible workspace stays the same; nothing is lost. Replug: they return, showing the one that was visible before.
+- [ ] Unplug right: the windows it showed are tiled on the centre display next to what it showed; windows on its hidden workspaces are on the centre display's workspaces of the same number (mod-N finds them). No window is off screen, and the menu lists no "<display>: N" guests. Floats keep their place. Replug: every window that was not moved meanwhile goes back to its old tile, and the display shows what it showed before.
+- [ ] With a profile active (apps on 1 and 2): apps not in it are tiled on 3; a second window of a profile app tiles next to the first; opening a new window of another app from workspace 1 switches the display to 3 and shows it; unplugging a display sends its non-profile windows to 3, not into 1.
+- [ ] Unplug both externals at once and one after the other: every window is on the laptop screen, tiled (unless floated by hand). Replug: they go back.
 - [ ] Repeat with the left display, then unplug two; then sleep and wake.
 - [ ] `alt-l` from the centre's rightmost tile focuses the (empty) right display; `alt-shift-.` moves a workspace; `alt-return` swaps.
 
@@ -43,8 +45,8 @@ Run these after `make run`, with `make logs` open in a terminal. `pane` refers t
 ## M6 Profiles
 - [ ] Profile Editor > Capture Current shows all 3 displays correctly.
 - [ ] Add a second workspace tab to a display (+), put apps in both, mark one with ★; apply: both workspaces are filled and the ★ one is shown.
-- [ ] Drag Mail onto a tile edge and save as "work". Quit Mail and apply: Mail launches into its tile within 30 s.
-- [ ] Applying with everything running launches nothing and closes nothing; a missing app gives a notice.
+- [ ] Drag Mail onto a tile edge and save as "work". Quit Mail and apply: Mail is **not** opened and its tile leaves no gap. Open Mail from another workspace: it goes to its tile, and that workspace is shown.
+- [ ] Applying a profile never opens or closes an app.
 - [ ] Save as Startup: the profile applies at launch.
 - [ ] Apply a profile, then switch workspaces, open and close windows, quit and reopen apps, restart Pane: the layout stays the profile's (the menu shows "Profile: name" with a checkmark) until you apply another.
 - [ ] An app in the profile that is not running leaves no gap; when it opens, its window goes to its slot.
