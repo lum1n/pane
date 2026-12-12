@@ -1,6 +1,6 @@
 # config.toml
 
-`~/Library/Application Support/Pane/config.toml` is created with comments on first launch. **Settings…** in the menu edits `[settings]` and the hotkeys for you. It rewrites only the lines it changes, keeps your comments, and refuses changes that would make the file invalid. To reload it, press `alt-shift-r`, run `pane reload`, or use the menu. Unknown keys are errors; errors show line and column in a notice and in Settings, and Pane keeps the previous config.
+`~/Library/Application Support/Pane/config.toml` is created with comments on first launch. **Settings…** in the menu edits `[settings]` and the hotkeys for you. It rewrites only the lines it changes, keeps your comments, and refuses changes that would make the file invalid. To reload it, press `mod-shift-r` (`alt-shift-r` by default), run `pane reload`, or use the menu. Unknown keys are errors; errors show line and column in a notice and in Settings, and Pane keeps the previous config.
 
 ```toml
 version = 1
@@ -281,7 +281,7 @@ A client that reads too slowly (256 lines behind) is disconnected; Pane does not
 | `config.toml` | this file |
 | `state.json` | workspaces, trees, weights, visible workspace per display, window placements (written 500 ms after changes, atomically) |
 | `parked.json` | hidden windows and their original frames (written before every park) |
-| `run.lock` | pid of the running instance; a leftover means the last run crashed |
+| `run.lock` | locked by the running instance (its pid inside, for messages); a leftover nobody holds means the last run crashed |
 | `profiles/*.toml` | saved profiles, one file per name with characters other than letters, digits, `-`, `_` and spaces turned into `_`; a save is refused when the file already holds a profile of another name (`a/b` and `a_b`, or `Work` and `work` on macOS) |
 | `logs/pane.*.log` | logs, rotated daily; `RUST_LOG=debug` for more |
 | `pane.sock` | CLI socket |

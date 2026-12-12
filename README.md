@@ -1,8 +1,8 @@
 # Pane
 
-A tiling window manager for macOS 26+ on Apple silicon. It has a window-first split tree (i3 style), per-display workspaces, no animations, and a menu bar icon that draws your live desk. Profiles save "which app in which pane on which screen" and restore it for the apps that are open. Pane never opens apps: one that isn't running leaves no gap, and its window goes to its place when you open it.
+A tiling window manager for macOS 26+ on Apple silicon. It has a window-first split tree (i3 style), per-display workspaces, no animations, and a menu bar icon that draws your live desk. Profiles save "which app in which pane on which screen" and restore it for the apps that are open. Profiles never open apps: one that isn't running leaves no gap, and its window goes to its place when you open it.
 
-Pane uses the public Accessibility API plus one private call (`_AXUIElementGetWindow`). It needs no SIP changes and does not use native Spaces. Hidden workspaces are parked one point inside the bottom-right corner of their display, and there are several ways to get them back (see [Recovery](#recovery)).
+Pane uses the public Accessibility API plus one private call (`_AXUIElementGetWindow`). It needs no SIP changes and does not use native Spaces. Hidden workspaces are parked one point inside a bottom corner of their display (right, or left where the right one would show on a neighbouring display), and there are several ways to get them back (see [Recovery](#recovery)).
 
 ## Build and run (on the Mac)
 
