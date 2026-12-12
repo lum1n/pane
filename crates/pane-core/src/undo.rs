@@ -44,6 +44,7 @@ pub struct LayoutState {
     pub visible: BTreeMap<DisplayId, WorkspaceId>,
     pub focus_window: Option<WindowId>,
     pub active_profile: Option<String>,
+    pub profile_scope: Option<crate::overflow::ProfileScope>,
 }
 
 pub fn capture(m: &Model) -> LayoutState {
@@ -78,6 +79,7 @@ pub fn capture(m: &Model) -> LayoutState {
         visible: m.visible.clone(),
         focus_window: m.focus_window,
         active_profile: m.active_profile.clone(),
+        profile_scope: m.profile_scope.clone(),
     }
 }
 
@@ -211,22 +213,8 @@ pub fn restore(m: &mut Model, s: &LayoutState) -> Option<WindowId> {
             m.remembered_visible.insert(d.clone(), ws.clone());
         }
     }
-    // Launches for slots that are gone place their windows as usual.
-    let pending = std::mem::take(&mut m.pending_slots);
-    m.pending_slots = pending
-        .into_iter()
-        .filter(|p| {
-            m.ws(&p.workspace).is_some_and(|w| {
-                m.tree
-                    .find_leaf(
-                        w.root,
-                        |l| matches!(l, Leaf::Slot(x) if x.bundle_id == p.bundle_id),
-                    )
-                    .is_some()
-            })
-        })
-        .collect();
     m.active_profile = s.active_profile.clone();
+    m.profile_scope = s.profile_scope.clone();
     m.layout_dirty = true;
     s.focus_window
         .filter(|w| m.windows.get(w).is_some_and(|x| m.window_shown(x)))

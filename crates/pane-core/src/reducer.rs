@@ -14,8 +14,8 @@ use crate::geometry::{neighbor_in_direction, Direction, Orientation, Point, Rect
 use crate::gesture::{DragPhase, GesturePhase};
 use crate::identity::{match_windows, PlacementRecord, WindowFingerprint};
 use crate::model::{
-    AppInfo, Gesture, Model, PendingLaunch, PendingSlot, WindowInfo, WindowMode, DISPLAY_SETTLE_MS,
-    FOLLOW_SUPPRESS_MS, GHOST_TTL_MS, MAX_RECORDS_PER_APP, PENDING_SLOT_MS, RESYNC_DELAY_MS,
+    AppInfo, Gesture, Model, PendingLaunch, WindowInfo, WindowMode, DISPLAY_SETTLE_MS,
+    FOLLOW_SUPPRESS_MS, GHOST_TTL_MS, MAX_RECORDS_PER_APP, PENDING_LAUNCH_MS, RESYNC_DELAY_MS,
     UNRESPONSIVE_AFTER_MS, WATCHDOG_MS,
 };
 use crate::profile::{title_matches, Profile, ProfileDisplay};
@@ -250,6 +250,10 @@ fn reduce_event(m: &mut Model, ev: Event, now_ms: u64) -> Vec<Effect> {
                         .any(|(a, b)| a.id != b.id || a.frame != b.frame));
             m.displays = displays;
             reassign(m);
+            // Windows of a display that is back go home; windows of one that
+            // is gone join the displays that are left.
+            crate::fold::return_home(m);
+            crate::fold::fold_guests(m);
             for d in &m.displays {
                 m.display_frames.insert(d.id.clone(), d.frame);
                 m.display_names.insert(d.id.clone(), d.name.clone());
@@ -327,23 +331,6 @@ fn reduce_event(m: &mut Model, ev: Event, now_ms: u64) -> Vec<Effect> {
                         error.clone().unwrap_or_else(|| "unknown error".into())
                     ))));
                 }
-                let gone: Vec<PendingSlot> = m
-                    .pending_slots
-                    .iter()
-                    .filter(|p| p.request_id == request_id)
-                    .cloned()
-                    .collect();
-                // The slot stays in the layout (taking no space) for when
-                // the app is opened some other way.
-                m.pending_slots.retain(|p| p.request_id != request_id);
-                if let Some(p) = gone.first() {
-                    fx.push(Effect::UiRequest(UiRequest::warn(format!(
-                        "Could not open {}: {}",
-                        p.bundle_id,
-                        error.unwrap_or_else(|| "unknown error".into())
-                    ))));
-                }
-                m.layout_dirty = true;
             }
         }
         Event::Tick => tick(m, &mut fx),
@@ -716,16 +703,12 @@ fn discover(
             }
         };
         if target.is_none() && fills_slot {
-            if let Some((ws, node, slot)) =
-                find_slot_for(m, &app.bundle_id, &p.title, !in_running_app)
-            {
-                if let Some(pos) = m
-                    .pending_slots
-                    .iter()
-                    .position(|s| s.bundle_id == app.bundle_id)
-                {
-                    m.pending_slots.remove(pos);
-                }
+            if let Some((ws, node, slot)) = find_slot_for(
+                m,
+                &app.bundle_id,
+                &p.title,
+                !in_running_app || existing == 0,
+            ) {
                 target = Some((ws, Plan::Replace(node)));
                 why = Some("profile slot");
                 claimed = Some(slot);
@@ -823,6 +806,54 @@ fn discover(
                 (ws, plan)
             }
         };
+        // The active profile's workspaces hold its apps only. A window that
+        // fills no slot and lands in one (by default, or from a placement
+        // remembered from before the profile) joins its app, or goes to the
+        // display's overflow workspace. A rule naming a workspace wins.
+        // A new window that went into a slot on a hidden workspace (you
+        // opened the app) is shown there.
+        let mut follow = claimed.is_some() && !initial && !m.is_visible(&ws);
+        let movable = claimed.is_none()
+            && !matches!(plan, Plan::Float(_))
+            && (why == Some("remembered placement") || (why.is_none() && d.workspace.is_none()));
+        let (ws, plan) = match movable
+            .then(|| crate::overflow::redirect(m, &app.bundle_id, None, &ws))
+            .flatten()
+        {
+            Some(t) => {
+                // Shown, so a new window is never sent out of sight.
+                follow = !initial && !m.is_visible(&t);
+                let slot = crate::overflow::idle_slot(m, &t, &app.bundle_id)
+                    .filter(|_| fills_slot)
+                    .and_then(|n| match m.tree.leaf(n) {
+                        Some(Leaf::Slot(s)) => Some((n, s.clone())),
+                        _ => None,
+                    });
+                let plan = match slot {
+                    Some((n, s)) => {
+                        why = Some("profile slot");
+                        claimed = Some(s);
+                        Plan::Replace(n)
+                    }
+                    None => {
+                        why = Some(
+                            if m.profile_scope
+                                .as_ref()
+                                .is_some_and(|x| x.apps.contains(&app.bundle_id))
+                            {
+                                "next to its app (profile)"
+                            } else {
+                                "not in the profile"
+                            },
+                        );
+                        Plan::Tile(crate::overflow::insert_at(m, &t, &app.bundle_id), None)
+                    }
+                };
+                tracing::info!(wid = %p.wid, from = %ws, to = %t, "profile workspace: window placed elsewhere");
+                (t, plan)
+            }
+            None => (ws, plan),
+        };
 
         let seq = m.next_seq();
         let mut info = WindowInfo {
@@ -899,6 +930,10 @@ fn discover(
             });
         }
         refresh_record(m, p.wid);
+        if follow {
+            show_workspace(m, &ws, fx, false);
+            focus_fx(m, p.wid, fx);
+        }
         changed = true;
     }
     if changed {
@@ -1106,10 +1141,8 @@ fn detach_window(m: &mut Model, wid: WindowId, ghost: bool) -> Option<WorkspaceI
 }
 
 /// An unfilled profile slot for `bundle`: one whose title regex matches
-/// first, preferring a slot whose launch is pending, then visible
-/// workspaces, then any.
-/// With `allow_hidden` false, only slots on a shown workspace or waiting for
-/// a launch Pane asked for qualify.
+/// first, preferring visible workspaces, then any.
+/// With `allow_hidden` false, only slots on a shown workspace qualify.
 fn find_slot_for(
     m: &Model,
     bundle: &str,
@@ -1124,15 +1157,11 @@ fn find_slot_for(
                     continue;
                 }
                 let title_ok = title_matches(s, title);
-                let pending = m
-                    .pending_slots
-                    .iter()
-                    .any(|p| p.workspace == w.id && p.bundle_id == bundle);
                 let visible = m.is_visible(&w.id);
-                if !allow_hidden && !visible && !pending {
+                if !allow_hidden && !visible {
                     continue;
                 }
-                let rank = (!title_ok as u8) * 4 + (!pending as u8) * 2 + (!visible as u8);
+                let rank = (!title_ok as u8) * 2 + (!visible as u8);
                 cands.push((rank, w.id.clone(), n, s.clone()));
             }
         }
@@ -1525,7 +1554,8 @@ fn gc_workspaces(m: &mut Model) {
         .iter()
         .filter(|w| !m.visible.values().any(|v| *v == w.id))
         .filter(|w| m.tree.leaves(w.root).is_empty() && w.floating.is_empty())
-        .filter(|w| !m.pending_slots.iter().any(|p| p.workspace == w.id))
+        // Kept for its windows to come home to.
+        .filter(|w| !m.folded.contains_key(&w.id))
         .map(|w| w.id.clone())
         .collect();
     for id in dead {
@@ -1669,18 +1699,6 @@ fn tick(m: &mut Model, fx: &mut Vec<Effect>) {
                 app.name
             ))));
         }
-    }
-    // Expired profile slots.
-    let expired: Vec<PendingSlot> = m
-        .pending_slots
-        .iter()
-        .filter(|p| p.deadline_ms <= now)
-        .cloned()
-        .collect();
-    if !expired.is_empty() {
-        // Stop reserving space; the slot keeps waiting for the app.
-        m.pending_slots.retain(|p| p.deadline_ms > now);
-        m.layout_dirty = true;
     }
     m.pending_launches.retain(|p| p.deadline_ms > now);
     // Ghosts nobody came back for.
@@ -2278,14 +2296,13 @@ fn rename_ws(m: &mut Model, from: &str, home: &str, name: &str) -> WorkspaceId {
     for r in m.placements.iter_mut().filter(|r| r.workspace == from) {
         r.workspace = to.clone();
     }
-    for p in m.pending_slots.iter_mut().filter(|p| p.workspace == from) {
-        p.workspace = to.clone();
-    }
     for (ws, _) in m.expected_floating.values_mut() {
         if *ws == from {
             *ws = to.clone();
         }
     }
+    crate::fold::rename(m, from, &to);
+    crate::overflow::rename(m, from, &to);
     for v in m
         .visible
         .values_mut()
@@ -2778,7 +2795,9 @@ fn to_slots(m: &Model, n: &SerNode, counts: &BTreeMap<String, usize>) -> Option<
 #[derive(Serialize)]
 struct ApplySummary {
     matched: usize,
-    launching: Vec<String>,
+    /// Apps with a slot that are not running. Pane never opens them; their
+    /// slot waits and takes the app's window when you open it.
+    waiting: Vec<String>,
     missing_displays: Vec<String>,
 }
 
@@ -2875,7 +2894,7 @@ pub fn apply_profile(m: &mut Model, p: &Profile, fx: &mut Vec<Effect>) -> Reply 
         }
     }
     let mut matched = 0;
-    let mut launch: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut waiting: BTreeSet<String> = BTreeSet::new();
     for (si, (ws, node, slot)) in slots.iter().enumerate() {
         match assigned[si] {
             Some(wid) => {
@@ -2893,53 +2912,41 @@ pub fn apply_profile(m: &mut Model, p: &Profile, fx: &mut Vec<Effect>) -> Reply 
                 matched += 1;
             }
             None => {
-                launch
-                    .entry(slot.bundle_id.clone())
-                    .or_insert_with(|| slot.launch_args.clone());
+                waiting.insert(slot.bundle_id.clone());
             }
         }
     }
-    // Leftover windows of those workspaces stay, appended.
+    // From now on the profile's workspaces hold its apps only.
+    m.profile_scope = Some(crate::overflow::ProfileScope {
+        workspaces: targets.iter().map(|(ws, _)| ws.clone()).collect(),
+        apps: slots.iter().map(|(_, _, s)| s.bundle_id.clone()).collect(),
+    });
+    // Leftover windows of those workspaces: more windows of a profile app
+    // join that app; other apps go to the display's overflow workspace.
     for (ws, orphans) in &targets {
-        let root = m.ws(ws).unwrap().root;
         for w in orphans {
-            if !taken.contains(w)
-                && m.windows
-                    .get(w)
-                    .is_some_and(|x| x.mode == WindowMode::Tiled)
-            {
-                m.tree.insert_leaf(root, Leaf::Window(*w), InsertAt::End);
+            let Some(bundle) = m
+                .windows
+                .get(w)
+                .filter(|x| !taken.contains(w) && x.mode == WindowMode::Tiled)
+                .map(|x| x.bundle_id.clone())
+            else {
+                continue;
+            };
+            let dest = crate::overflow::redirect(m, &bundle, Some(*w), ws).unwrap_or(ws.clone());
+            let at = crate::overflow::insert_at(m, &dest, &bundle);
+            let root = m.ws(&dest).unwrap().root;
+            m.tree.insert_leaf(root, Leaf::Window(*w), at);
+            if let Some(x) = m.windows.get_mut(w) {
                 // Not part of the new profile.
-                if let Some(x) = m.windows.get_mut(w) {
-                    x.slot = None;
+                x.slot = None;
+                if dest != *ws {
+                    tracing::info!(wid = %w, from = %ws, to = %dest, "not in the profile: moved out of its workspace");
+                    x.workspace = dest.clone();
+                    x.reason = "not in the profile".into();
                 }
             }
         }
-    }
-    let mut launching = Vec::new();
-    for (bundle, args) in launch {
-        let request_id = m.next_request_id;
-        m.next_request_id += 1;
-        for (ws, _, slot) in slots.iter().filter(|(_, _, s)| s.bundle_id == bundle) {
-            if m.ws(ws).is_some_and(|w| {
-                m.tree
-                    .find_leaf(w.root, |l| matches!(l, Leaf::Slot(s) if s == slot))
-                    .is_some()
-            }) {
-                m.pending_slots.push(PendingSlot {
-                    request_id,
-                    bundle_id: bundle.clone(),
-                    workspace: ws.clone(),
-                    deadline_ms: m.now_ms + PENDING_SLOT_MS,
-                });
-            }
-        }
-        fx.push(Effect::UiRequest(UiRequest::LaunchApp {
-            request_id,
-            bundle_id: bundle.clone(),
-            args,
-        }));
-        launching.push(bundle);
     }
     for d in &missing {
         warn(
@@ -2955,7 +2962,7 @@ pub fn apply_profile(m: &mut Model, p: &Profile, fx: &mut Vec<Effect>) -> Reply 
     fx.push(Effect::Snapshot);
     Reply::data(&ApplySummary {
         matched,
-        launching,
+        waiting: waiting.into_iter().collect(),
         missing_displays: missing,
     })
 }
@@ -3320,7 +3327,7 @@ fn launch(m: &mut Model, bundle: &str, scratchpad: Option<String>, fx: &mut Vec<
         request_id,
         bundle_id: bundle.to_string(),
         scratchpad,
-        deadline_ms: m.now_ms + PENDING_SLOT_MS,
+        deadline_ms: m.now_ms + PENDING_LAUNCH_MS,
     });
     fx.push(Effect::UiRequest(UiRequest::LaunchApp {
         request_id,

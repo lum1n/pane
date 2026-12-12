@@ -46,6 +46,12 @@ pub struct State {
     /// Display set automatic profile choice last acted on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_topology: Option<String>,
+    /// Workspaces of unplugged displays and the windows moved out of them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folded: BTreeMap<WorkspaceId, crate::fold::Folded>,
+    /// Workspaces and apps of the active profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_scope: Option<crate::overflow::ProfileScope>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

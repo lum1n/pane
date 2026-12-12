@@ -6,7 +6,6 @@ import SwiftUI
 struct InspectorView: View {
     let model: EditorModel
     @State private var title = ""
-    @State private var args = ""
     @State private var workspace = ""
 
     private var slot: AppSlot? {
@@ -44,14 +43,12 @@ struct InspectorView: View {
             Section {
                 TextField("Title", text: $title, prompt: Text("Regex, optional"))
                     .onSubmit { commit(sel, s) }
-                TextField("Arguments", text: $args, prompt: Text("Launch arguments"))
-                    .onSubmit { commit(sel, s) }
                 Button("Update Matching") { commit(sel, s) }
-                    .disabled(title == (s.title ?? "") && args == (s.launch_args ?? []).joined(separator: " "))
+                    .disabled(title == (s.title ?? ""))
             } header: {
                 Text("Matching")
             } footer: {
-                Text("The title regex picks one of the app's windows; the arguments are used when Pane launches the app.")
+                Text("The title regex picks one of the app's windows. Pane never opens apps: the tile waits until you open the app.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section("Workspace") {
@@ -88,12 +85,11 @@ struct InspectorView: View {
 
     private func load() {
         title = slot?.title ?? ""
-        args = (slot?.launch_args ?? []).joined(separator: " ")
         workspace = model.selection.flatMap { model.profile.display[safe: $0.display]?.workspace } ?? ""
     }
 
     private func commit(_ sel: TileRef, _ s: AppSlot) {
-        let a = args.split(separator: " ").map(String.init)
-        model.setSlot(sel, AppSlot(bundle_id: s.bundle_id, title: title.isEmpty ? nil : title, launch_args: a.isEmpty ? nil : a))
+        // `launch_args` is kept as it is in the file; Pane no longer uses it.
+        model.setSlot(sel, AppSlot(bundle_id: s.bundle_id, title: title.isEmpty ? nil : title, launch_args: s.launch_args))
     }
 }

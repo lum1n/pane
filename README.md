@@ -1,6 +1,6 @@
 # Pane
 
-A tiling window manager for macOS 26+ on Apple silicon. It has a window-first split tree (i3 style), per-display workspaces, no animations, and a menu bar icon that draws your live desk. Profiles save "which app in which pane on which screen" and restore it, launching apps that aren't running.
+A tiling window manager for macOS 26+ on Apple silicon. It has a window-first split tree (i3 style), per-display workspaces, no animations, and a menu bar icon that draws your live desk. Profiles save "which app in which pane on which screen" and restore it for the apps that are open. Pane never opens apps: one that isn't running leaves no gap, and its window goes to its place when you open it.
 
 Pane uses the public Accessibility API plus one private call (`_AXUIElementGetWindow`). It needs no SIP changes and does not use native Spaces. Hidden workspaces are parked one point inside the bottom-right corner of their display, and there are several ways to get them back (see [Recovery](#recovery)).
 
@@ -22,7 +22,7 @@ On first launch, Pane opens a short welcome window that walks you through granti
 
 ## Use
 
-Every display has its own workspaces 1-9. They stay on their display: unplug a monitor and its workspaces wait, hidden, on the nearest remaining display (reachable from the menu), then go back when it returns. A new monitor plugged in at the same spot takes them over.
+Every display has its own workspaces 1-9. They stay on their display: unplug a monitor and its windows move to the nearest remaining display: what it showed is tiled next to what that display shows, and its other workspaces join that display's workspaces of the same number. When it returns, they go back to where they were. A new monitor plugged in at the same spot takes them over.
 
 All shortcuts are built on one **modifier** (`mod`, Option by default). Change it, or any single shortcut, in **Settings > Shortcuts**: tick the modifier keys you want, or click a shortcut and press a new one. Moving adds Shift and resizing adds Control; if Shift or Control is already part of the modifier, the next free key is used instead.
 

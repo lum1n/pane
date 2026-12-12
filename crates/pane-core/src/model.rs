@@ -103,14 +103,6 @@ pub struct Gesture {
     pub plain: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct PendingSlot {
-    pub request_id: u64,
-    pub bundle_id: String,
-    pub workspace: WorkspaceId,
-    pub deadline_ms: u64,
-}
-
 /// An app Pane asked the shell to open for a scratchpad or `summon`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingLaunch {
@@ -127,7 +119,8 @@ pub const MIN_SIZE_CONFIRM_MS: u64 = 500;
 /// When to ask again after a window did not react to its frame at all.
 pub const RECHECK_MS: [u64; 3] = [10_000, 30_000, 60_000];
 pub const UNRESPONSIVE_AFTER_MS: u64 = 2000;
-pub const PENDING_SLOT_MS: u64 = 30_000;
+/// How long a scratchpad or `summon` launch waits for its app's window.
+pub const PENDING_LAUNCH_MS: u64 = 30_000;
 pub const GHOST_TTL_MS: u64 = 10 * 60 * 1000;
 pub const RESYNC_DELAY_MS: u64 = 1000;
 pub const FOLLOW_SUPPRESS_MS: u64 = 1000;
@@ -187,7 +180,6 @@ pub struct Model {
     /// Frames of profile slots waiting for their app, per workspace.
     pub slot_frames: Vec<(WorkspaceId, AppSlot, Rect)>,
     pub parked: BTreeMap<WindowId, ParkedEntry>,
-    pub pending_slots: Vec<PendingSlot>,
     pub pending_launches: Vec<PendingLaunch>,
     /// Scratchpad name -> its window (persisted).
     pub scratch: BTreeMap<String, WindowId>,
@@ -205,6 +197,11 @@ pub struct Model {
     pub auto_topology: Option<String>,
     /// Floating windows from `state.json` waiting to be rediscovered.
     pub expected_floating: BTreeMap<WindowId, (WorkspaceId, Option<Rect>)>,
+    /// Workspaces of unplugged displays whose windows were moved onto the
+    /// displays that are left, to go home on replug (see [`crate::fold`]).
+    pub folded: BTreeMap<WorkspaceId, crate::fold::Folded>,
+    /// Workspaces and apps of the active profile (see [`crate::overflow`]).
+    pub profile_scope: Option<crate::overflow::ProfileScope>,
     /// Layouts from before the last tree-changing commands, oldest first
     /// (at most `undo::UNDO_DEPTH`; runtime only, not persisted).
     pub undo: VecDeque<crate::undo::LayoutState>,
@@ -255,7 +252,6 @@ impl Model {
             desired: BTreeMap::new(),
             slot_frames: vec![],
             parked: BTreeMap::new(),
-            pending_slots: vec![],
             pending_launches: vec![],
             scratch: BTreeMap::new(),
             scratch_hidden: BTreeSet::new(),
@@ -263,6 +259,8 @@ impl Model {
             restored_count: 0,
             ghosts: BTreeMap::new(),
             expected_floating: BTreeMap::new(),
+            folded: BTreeMap::new(),
+            profile_scope: None,
             active_profile: None,
             auto_topology: None,
             undo: VecDeque::new(),
@@ -358,6 +356,8 @@ impl Model {
         m.active_profile = state.active_profile.clone();
         m.auto_topology = state.auto_topology.clone();
         m.scratch = state.scratchpads.clone();
+        m.folded = state.folded.clone();
+        m.profile_scope = state.profile_scope.clone();
         m
     }
 
@@ -401,6 +401,8 @@ impl Model {
                 .collect(),
             scratchpads: self.scratch.clone(),
             auto_topology: self.auto_topology.clone(),
+            folded: self.folded.clone(),
+            profile_scope: self.profile_scope.clone(),
         }
     }
 
@@ -618,12 +620,9 @@ impl Model {
                     .is_some_and(|x| !x.minimized && x.mode == WindowMode::Tiled)
                     && !self.scratch_hidden.contains(w)
             }
-            // A profile slot takes space only while its app is being launched;
-            // otherwise it waits invisibly for the app's next window.
-            Leaf::Slot(s) => self
-                .pending_slots
-                .iter()
-                .any(|p| p.bundle_id == s.bundle_id),
+            // A profile slot takes no space: it waits invisibly for its
+            // app's next window (Pane never opens apps for profiles).
+            Leaf::Slot(_) => false,
         }
     }
 
@@ -648,7 +647,6 @@ impl Model {
                 .filter(|a| !a.unresponsive)
                 .filter_map(|a| a.awaiting_since.map(|s| s + UNRESPONSIVE_AFTER_MS)),
         );
-        t.extend(self.pending_slots.iter().map(|p| p.deadline_ms));
         t.extend(self.pending_launches.iter().map(|p| p.deadline_ms));
         t.extend(self.drags.values().map(|d| d.1));
         t.extend(self.resync_at);
