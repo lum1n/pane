@@ -3862,3 +3862,106 @@ fn opening_a_profile_app_later_puts_it_in_its_slot_and_shows_it() {
     assert_eq!(ws_of(&s, 3), "C/1");
     assert_eq!(s.m.visible["C"], "C/1");
 }
+
+#[test]
+fn overflow_workspace_comes_after_the_profiles_highest_number() {
+    let mut s = Sim::new();
+    s.launch(100, "com.apple.mail");
+    s.launch(200, "com.apple.notes");
+    s.launch(300, "com.apple.finder");
+    s.window(100, 1, "Inbox", CENTER);
+    s.window(200, 2, "Notes", CENTER);
+    s.window(300, 3, "Desktop", CENTER);
+    let entry = |ws: &str, bundle: &str| pane_core::profile::ProfileDisplay {
+        display: "main".into(),
+        uuid: None,
+        workspace: ws.into(),
+        tree: slot(bundle),
+        visible: ws == "1",
+    };
+    let profile = pane_core::profile::Profile {
+        name: "gap".into(),
+        version: 1,
+        when: None,
+        displays: vec![entry("1", "com.apple.mail"), entry("3", "com.apple.notes")],
+    };
+    let r = s.cmd(Command::ProfileApply {
+        name: None,
+        profile: Some(profile),
+    });
+    assert!(matches!(r, Reply::Ok { .. }), "{r:?}");
+    assert_eq!(ws_of(&s, 1), "C/1");
+    assert_eq!(ws_of(&s, 2), "C/3");
+    assert_eq!(ws_of(&s, 3), "C/4", "after the profile's last workspace");
+    assert_eq!(s.m.windows[&WindowId(3)].mode, WindowMode::Tiled);
+}
+
+#[test]
+fn profile_workspaces_moved_to_another_display_stay_the_profiles() {
+    let mut s = desk_profile();
+    assert_eq!(s.m.focus_display.as_deref(), Some("C"));
+    let r = s.cmd(Command::MoveWorkspaceToDisplay { which: Cycle::Next });
+    assert!(matches!(r, Reply::Ok { .. }), "{r:?}");
+    let moved = ws_of(&s, 1);
+    assert!(moved.starts_with("R/"), "mail's workspace is on R: {moved}");
+    let scope = s.m.profile_scope.clone().unwrap();
+    assert!(scope.workspaces.contains(moved.as_str()), "{scope:?}");
+    assert!(!scope.workspaces.contains("C/1"), "{scope:?}");
+    // Another app opened there still goes to R's overflow workspace.
+    assert_eq!(s.m.focus_display.as_deref(), Some("R"), "focus went along");
+    assert_eq!(s.m.visible["R"], moved);
+    s.window(300, 4, "Downloads", CENTER);
+    let ws = ws_of(&s, 4);
+    assert_ne!(ws, moved, "finder is not in the profile");
+    assert!(ws.starts_with("R/"), "on the same display: {ws}");
+}
+
+#[test]
+fn profile_scope_survives_a_restart() {
+    let s = desk_profile();
+    let json = serde_json::to_string(&s.m.to_state()).unwrap();
+    let state = serde_json::from_str(&json).unwrap();
+    let s2 = Sim::with(Model::from_state(Config::default(), &state, s.now));
+    assert_eq!(s2.m.profile_scope, s.m.profile_scope);
+    let scope = s2.m.profile_scope.unwrap();
+    assert!(scope.workspaces.contains("C/1") && scope.workspaces.contains("C/2"));
+    assert!(scope.apps.contains("com.apple.mail") && scope.apps.contains("com.apple.notes"));
+    assert!(!scope.apps.contains("com.apple.finder"));
+}
+
+#[test]
+fn folded_windows_follow_their_host_workspace_to_another_display() {
+    let mut s = desk_with_right_windows();
+    let (r3, r4) = (s.frame(3), s.frame(4));
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C"]),
+    });
+    assert_eq!(ws_of(&s, 3), "C/1");
+    s.focus(100, 1);
+    assert_eq!(s.m.focus_display.as_deref(), Some("C"));
+    // The workspace holding R's windows moves to L.
+    s.cmd(Command::MoveWorkspaceToDisplay { which: Cycle::Prev });
+    let host = ws_of(&s, 3);
+    assert!(host.starts_with("L/"), "{host}");
+    assert_eq!(ws_of(&s, 4), host);
+    let folded_host = |w: u32| {
+        s.m.folded
+            .values()
+            .find_map(|f| f.windows.get(&WindowId(w)))
+            .map(|r| r.host.to_string())
+    };
+    assert_eq!(folded_host(3).as_deref(), Some(host.as_str()));
+    assert_eq!(folded_host(4).as_deref(), Some(host.as_str()));
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C", "R"]),
+    });
+    assert_eq!(
+        ws_of(&s, 3),
+        "R/2",
+        "still where it was folded to: goes home"
+    );
+    assert_eq!(ws_of(&s, 4), "R/2");
+    assert_eq!((s.frame(3), s.frame(4)), (r3, r4));
+    assert_eq!(ws_of(&s, 1), host, "window 1 was never R's");
+    assert!(s.m.folded.is_empty());
+}
