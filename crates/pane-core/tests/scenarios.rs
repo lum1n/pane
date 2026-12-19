@@ -3930,6 +3930,48 @@ fn profile_scope_survives_a_restart() {
 }
 
 #[test]
+fn undoing_a_profile_apply_lets_go_of_its_workspaces() {
+    let mut s = desk_profile();
+    assert!(s.m.profile_scope.is_some());
+    assert_eq!(undo(&mut s), Reply::ok());
+    assert_eq!(s.m.active_profile, None);
+    assert_eq!(s.m.profile_scope, None);
+    // Finder opened on C/1 now just stays there.
+    s.cmd(Command::Workspace { name: "1".into() });
+    s.window(300, 4, "Downloads", CENTER);
+    assert_eq!(ws_of(&s, 4), "C/1");
+}
+
+#[test]
+fn overflow_workspace_is_1_when_the_profile_uses_named_workspaces() {
+    let mut s = Sim::new();
+    s.launch(100, "com.apple.mail");
+    s.launch(300, "com.apple.finder");
+    s.window(100, 1, "Inbox", CENTER);
+    s.window(300, 3, "Desktop", CENTER);
+    let profile = pane_core::profile::Profile {
+        name: "named".into(),
+        version: 1,
+        when: None,
+        displays: vec![pane_core::profile::ProfileDisplay {
+            display: "main".into(),
+            uuid: None,
+            workspace: "mail".into(),
+            tree: slot("com.apple.mail"),
+            visible: true,
+        }],
+    };
+    let r = s.cmd(Command::ProfileApply {
+        name: None,
+        profile: Some(profile),
+    });
+    assert!(matches!(r, Reply::Ok { .. }), "{r:?}");
+    assert_eq!(ws_of(&s, 1), "C/mail");
+    assert_eq!(ws_of(&s, 3), "C/1", "no numbered profile workspace");
+    assert_eq!(s.m.windows[&WindowId(3)].mode, WindowMode::Tiled);
+}
+
+#[test]
 fn folded_windows_follow_their_host_workspace_to_another_display() {
     let mut s = desk_with_right_windows();
     let (r3, r4) = (s.frame(3), s.frame(4));
