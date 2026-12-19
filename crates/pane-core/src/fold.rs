@@ -212,7 +212,10 @@ pub fn fold_guests(m: &mut Model) -> bool {
             m.last_sent.remove(&wid);
             moved_any = true;
         }
-        if let Some(f) = focused.filter(|f| m.windows.contains_key(f)) {
+        // Only if it went there: a window sent on to another workspace
+        // (the profile's overflow) must not be focused from this one.
+        if let Some(f) = focused.filter(|f| m.windows.get(f).is_some_and(|w| w.workspace == target))
+        {
             let t = m.ws_mut(&target).unwrap();
             if t.focused.is_none() {
                 t.focused = Some(f);

@@ -3965,3 +3965,29 @@ fn folded_windows_follow_their_host_workspace_to_another_display() {
     assert_eq!(ws_of(&s, 1), host, "window 1 was never R's");
     assert!(s.m.folded.is_empty());
 }
+
+#[test]
+fn a_folded_focus_stays_with_the_workspace_it_names() {
+    let mut s = desk_profile();
+    s.cmd(Command::FocusDisplay { which: Cycle::Next });
+    s.launch(400, "com.apple.Safari");
+    s.window(400, 4, "Start", CENTER);
+    s.window(100, 5, "Mail 2", CENTER);
+    // Safari is focused on R/1 when R goes: it is sent to C/3, mail to C/1.
+    s.focus(400, 4);
+    s.ev(Event::DisplaysChanged {
+        displays: displays(&["L", "C"]),
+    });
+    assert_eq!(ws_of(&s, 4), "C/3");
+    assert_eq!(ws_of(&s, 5), "C/1");
+    for w in &s.m.workspaces {
+        if let Some(f) = w.focused {
+            assert_eq!(
+                s.m.windows.get(&f).map(|x| x.workspace.to_string()),
+                Some(w.id.to_string()),
+                "{} remembers {f:?} as focused",
+                w.id
+            );
+        }
+    }
+}
