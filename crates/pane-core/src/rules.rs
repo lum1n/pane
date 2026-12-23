@@ -400,6 +400,48 @@ mod tests {
     }
 
     #[test]
+    fn unusual_subrole_tiles_only_when_it_passes_the_other_checks() {
+        let mut w = std_window("com.jetbrains.intellij", "project");
+        w.role = WindowRole::Other;
+        assert_eq!(float_reason(&w, 120.0), None, "resizable: a main window");
+
+        let mut fixed = w.clone();
+        fixed.resizable = false;
+        assert_eq!(
+            float_reason(&fixed, 120.0),
+            Some("not a standard window (unusual AX subrole)")
+        );
+
+        let mut modal = w.clone();
+        modal.modal = true;
+        assert_eq!(float_reason(&modal, 120.0), Some("modal"));
+
+        let mut small = w.clone();
+        small.width = 100.0;
+        assert_eq!(
+            float_reason(&small, 120.0),
+            Some("smaller than auto_float_below")
+        );
+
+        let mut accessory = w.clone();
+        accessory.regular_app = false;
+        assert!(float_reason(&accessory, 120.0).is_some());
+
+        // Only the unusual subrole gets this pass: resizable dialogs,
+        // panels, sheets and popovers still float.
+        for (role, why) in [
+            (WindowRole::Dialog, "dialog"),
+            (WindowRole::Floating, "floating panel"),
+            (WindowRole::Sheet, "sheet"),
+            (WindowRole::Popover, "popover"),
+        ] {
+            let mut x = w.clone();
+            x.role = role;
+            assert_eq!(float_reason(&x, 120.0), Some(why), "{role:?}");
+        }
+    }
+
+    #[test]
     fn placement_comes_from_the_first_rule_that_sets_each_field() {
         let rules = vec![
             Rule::new(Some("com.apple.Terminal"), Some("^ssh"), None, None, None)
